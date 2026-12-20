@@ -1,0 +1,93 @@
+# G5 判定器のシミュレーション（手動実行だけ・main だけ。2026-12-20 オーナー承認。K3）
+#
+# - 秘密を使わない。Google にも触れない（リポジトリのファイルだけで計算する）。
+# - stage：CHECK（時間の計測・動作確認。仮の生成モデルでも動く）／TUNE（調整。M0 だけ）／FINAL（最終検証。全部の型・モデル・回数）
+# - 結果は Summary（型×リスク区分の合否）と、記録の JSON を成果物（artifact）として残す。
+#   最終検証の記録は、オーナーが成果物を取り出して sim/records/final-<回>-<実行時刻>.json としてコミットする
+#   （合否を問わず、INVALID_RUN も含めて追記だけ。消さない・書き換えない）。
+# - 次の回の FINAL は、前の回の有効な記録が sim/records/ にコミットされていなければ始まらない（sim/history.mjs）。
+#   同じ回の有効な記録があれば、その回はやり直せない。最大3回。
+# - 記録をコミットする前でも、同じ回の FINAL は1回しか成功できない（実行名「simulation FINAL attempt <回>」の
+#   成功した実行がすでにあれば止まる）。「Re-run」は使わない（2回目以降の実行は止まる）。
+#   正式な記録＝その回で最初に成功した実行の成果物（実行 ID で特定）。INVALID_RUN を含む結果は失敗で終わる。
+# - 中断・タイムアウトは成果物が残らない（記録なし）＝回数に数えない。中断の事実は Actions の実行履歴に残る。
+# - ワークフローの成功（緑）は D2 の合格を意味しない。合否は Summary の表と記録の verdict・d2_mid で見る。
+
+name: simulation
+run-name: simulation ${{ inputs.stage }} attempt ${{ inputs.attempt }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 'CHECK（計測）／TUNE（調整）／FINAL（最終検証）'
+        type: choice
+        required: true
+        default: CHECK
+        options: [CHECK, TUNE, FINAL]
+      attempt:
+        description: '最終検証の何回目か（1〜3。FINAL のときだけ）'
+        type: string
+        required: false
+        default: ''
+      scale:
+        description: '回数の倍率（CHECK・TUNE のときだけ。例 0.01。FINAL は 1 固定）'
+        type: string
+        required: false
+        default: '0.01'
+      changes:
+        description: '前回の最終検証からの変更点（FINAL の2回目以降に必ず書く）'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  actions: read    # FINAL の前に、同じ回の実行の履歴を読む（重複の防止）
+
+concurrency:
+  group: simulation
+  cancel-in-progress: false
+
+jobs:
+  simulate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tests first (G4 stats and G5 sim)
+        run: node stats/test.mjs && node sim/test.mjs
+
+      - name: Read run history (FINAL only)
+        if: inputs.stage == 'FINAL'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run list --workflow simulation.yml --limit 500 --json databaseId,displayTitle,status,conclusion > "$RUNNER_TEMP/g5-runs.json"
+
+      - name: Run simulation
+        env:
+          G5_RUN_HISTORY_FILE: ${{ runner.temp }}/g5-runs.json
+          STAGE: ${{ inputs.stage }}
+          ATTEMPT: ${{ inputs.attempt }}
+          SCALE: ${{ inputs.scale }}
+          CHANGES: ${{ inputs.changes }}
+        run: |
+          set -eu
+          case "$STAGE" in
+            FINAL) node sim/run.mjs --stage FINAL --attempt "$ATTEMPT" --changes "$CHANGES" --out sim-record.json ;;
+            *) node sim/run.mjs --stage "$STAGE" --scale "$SCALE" --out sim-record.json ;;
+          esac
+
+      - name: Keep the record (artifact)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: g5-record-${{ github.run_id }}
+          path: sim-record.json
+          if-no-files-found: ignore
+          retention-days: 90
