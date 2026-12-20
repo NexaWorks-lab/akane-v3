@@ -60,4 +60,3 @@ jobs:
 
       - name: G5 sim tests
         run: node sim/test.mjs
-        run: node stats/test.mjs
