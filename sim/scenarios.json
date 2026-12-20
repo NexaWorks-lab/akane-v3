@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "note": "仕様 7.7.2 の10場面（G5 設計案 v0.3 の 3章）。reps は1モデルあたり。criteria：ZERO（効果ゼロの誤採用 ≤5%）・NEG（負の効果の誤採用 ≤1%）・POWER（検出力 ≥70%）・RECORD（記録だけ）。stress：D2 の合否に使わないストレス試験。",
+  "effects": { "views": { "POS": 0.26236426446749106, "NEG": -0.35667494393873245 }, "follows": { "POS": 1, "NEG": -1 } },
+  "scenarios": [
+    { "id": 1, "effect": "ZERO", "small": false, "outlier": 0, "missing": 0, "day_sd_mult": 1, "imbalance": 0, "reps": 10000, "criteria": "ZERO", "stress": false },
+    { "id": 2, "effect": "POS", "small": false, "outlier": 0, "missing": 0, "day_sd_mult": 1, "imbalance": 0, "reps": 1000, "criteria": "POWER", "stress": false },
+    { "id": 3, "effect": "NEG", "small": false, "outlier": 0, "missing": 0, "day_sd_mult": 1, "imbalance": 0, "reps": 10000, "criteria": "NEG", "stress": false },
+    { "id": 4, "effect": "ZERO", "small": true, "outlier": 0, "missing": 0, "day_sd_mult": 1, "imbalance": 0, "reps": 1000, "criteria": "RECORD", "stress": true },
+    { "id": 5, "effect": "ZERO", "small": false, "outlier": 0.01, "missing": 0, "day_sd_mult": 1, "imbalance": 0, "reps": 1000, "criteria": "RECORD", "stress": false },
+    { "id": 6, "effect": "ZERO", "small": false, "outlier": 0, "missing": 0.25, "day_sd_mult": 1, "imbalance": 0, "reps": 1000, "criteria": "RECORD", "stress": false },
+    { "id": 7, "effect": "ZERO", "small": false, "outlier": 0.01, "missing": 0.15, "day_sd_mult": 1, "imbalance": 0, "reps": 10000, "criteria": "ZERO", "stress": false },
+    { "id": 8, "effect": "POS", "small": true, "outlier": 0, "missing": 0, "day_sd_mult": 2, "imbalance": 0, "reps": 1000, "criteria": "RECORD", "stress": true },
+    { "id": 9, "effect": "NEG", "small": false, "outlier": 0.01, "missing": 0.15, "day_sd_mult": 1, "imbalance": 0, "reps": 10000, "criteria": "NEG", "stress": false },
+    { "id": 10, "effect": "ZERO", "small": false, "outlier": 0, "missing": 0, "day_sd_mult": 2, "imbalance": 0.10, "reps": 10000, "criteria": "ZERO", "stress": false }
+  ]
+}
