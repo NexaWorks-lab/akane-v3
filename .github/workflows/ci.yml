@@ -54,3 +54,6 @@ jobs:
 
       - name: G3b issue tests
         run: node config/issue-test.mjs
+
+      - name: G4 stats tests
+        run: node stats/test.mjs
