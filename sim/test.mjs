@@ -9,7 +9,8 @@ import { makeTrial, trialSeed } from './generate.mjs';
 import { evaluate, MODELS, RISKS, LIMITS, OUTCOMES, cellProblem, expectedReps } from './criteria.mjs';
 import { spawnSync } from 'node:child_process';
 import { readRecords, checkFinalStart, validateFinalRecord, checkRunHistory } from './history.mjs';
-import { loadSim, simThresholds, seedNumber, runCells, buildRecord, validateRunArgs, validateFinalRequest, configurationHashes, writeRecord, sha, stableJson, SIM_BOOTSTRAP_REPS } from './run.mjs';
+import { loadSim, simThresholds, seedNumber, runCells, buildRecord, validateRunArgs, validateFinalRequest, configurationHashes, writeRecord, sha, stableJson, SIM_BOOTSTRAP_REPS, RECORDS_DIR } from './run.mjs';
+import { qualifyFinal } from './qualification.mjs';
 
 const sim = loadSim();
 const T = loadThresholds();
@@ -482,6 +483,47 @@ ck('config files: models M1..M3 are fixed relative transforms; 10 scenarios with
   scenarios.filter((s) => s.criteria === 'ZERO').map((s) => s.id).join() === '1,7,10' &&
   scenarios.filter((s) => s.criteria === 'NEG').map((s) => s.id).join() === '3,9' && scenarios.filter((s) => s.criteria === 'POWER').map((s) => s.id).join() === '2' &&
   scenarios.filter((s) => s.stress).map((s) => s.id).join() === '4,8');
+
+// ---------- 7. D2 最終記録からの運用基準の確定 ----------
+const qualificationRecord = (attempt) => {
+  const item = finalRec(attempt, someFail);
+  const cells = Object.fromEntries(TS.map((type) => [type, cellsWith((model, scenario, risk) => {
+    const fails = (type === 'T2' && risk !== 'LOW') || (type === 'T1' && risk === 'HIGH');
+    if (fails && model === 'M2' && scenario.criteria === 'POWER') { return { n: scenario.reps, errors: 0, outcomes: oc(scenario.reps, 0) }; }
+    return goodCell(model, scenario);
+  }).TX]));
+  const verdict = evaluate(cells, { types: TS, models: MODELS, scenarios, scale: 1 });
+  Object.assign(item.rec, { commit: 'b'.repeat(40), hashes: configurationHashes(sim), cells, verdict,
+    d2_mid: Object.fromEntries(TS.map((type) => [type, verdict[type].MID.status])) });
+  return item;
+};
+ck('qualification: the last allowed attempt retains only qualifying types, risks and settings', (() => {
+  const results = [qualificationRecord(1), qualificationRecord(2), qualificationRecord(3)];
+  const { thresholds, qualification } = qualifyFinal(results, sim);
+  return thresholds.validated && thresholds.validation_attempt === 3 && stableJson(thresholds.risk) === stableJson(sim.thresholds.risk) &&
+    qualification.history.length === 3 && qualification.record_hash === sha(results[2].rec) &&
+    qualification.operational_thresholds_hash === sha(thresholds) && Object.keys(qualification.types).join() === 'T1,T3,T4' &&
+    qualification.types.T1.risks.join() === 'LOW,MID' && qualification.types.T1.period_days === types.T1.period_days;
+})());
+ck('qualification: missing retries, configuration changes and wrong cell verdicts are refused', (() => {
+  const history = [qualificationRecord(1), qualificationRecord(2)];
+  const wrongConfig = qualificationRecord(3);
+  wrongConfig.rec.hashes.types = H;
+  const wrongVerdict = qualificationRecord(3);
+  wrongVerdict.rec.verdict.T2.MID.status = 'PASS';
+  wrongVerdict.rec.d2_mid.T2 = 'PASS';
+  return errOf(() => qualifyFinal(history, sim)) === 'G5_D2_RETRY_REQUIRED' &&
+    errOf(() => qualifyFinal([...history, wrongConfig], sim)) === 'G5_QUALIFICATION_CONFIG' &&
+    errOf(() => qualifyFinal([...history, wrongVerdict], sim)) === 'G5_QUALIFICATION_VERDICT';
+})());
+ck('qualification: validated operational thresholds match the committed final record and permitted types', (() => {
+  const file = new URL('./qualification.json', import.meta.url);
+  if (!T.validated) { return !fs.existsSync(file); }
+  if (!fs.existsSync(file)) { return false; }
+  const expected = qualifyFinal(readRecords(RECORDS_DIR), sim);
+  return stableJson(T) === stableJson(expected.thresholds) &&
+    stableJson(JSON.parse(fs.readFileSync(file, 'utf8'))) === stableJson(expected.qualification);
+})());
 
 console.log('G5 sim: ' + passed + ' PASS / ' + failures.length + ' FAIL');
 if (failures.length) { console.log('FAIL: ' + failures.join(' | ')); process.exitCode = 1; }

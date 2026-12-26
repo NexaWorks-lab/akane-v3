@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "validated": false,
+  "validation_attempt": null,
+  "note": "仕様書 v0.6 7.3.4・7.4 の暫定値（G4 設計案 v0.3、2026-12-20 オーナー承認）。G5 の最終検証（7.7）に合格するまで validated=false。変更は K4。",
+  "risk": {
+    "LOW": { "improve": 0.80, "big_worse": 0.10 },
+    "MID": { "improve": 0.90, "big_worse": 0.05 },
+    "HIGH": { "improve": 0.95, "big_worse": 0.02 }
+  },
+  "reject_p_worse": 0.90,
+  "interim_reject_p_worse": 0.90,
+  "missing_rate_max": 0.20,
+  "guardrail": {
+    "gate_fail_min": 3,
+    "fail_rate_max": 0.20,
+    "fail_rate_gap": 0.10,
+    "fail_min_attempts": 10,
+    "median_ratio_max": 0.50,
+    "median_min_n": 5
+  },
+  "validity_days": { "ADOPTED": 60, "EXPIRED": 90 },
+  "bootstrap": { "reps": 2000, "min_valid_ratio": 0.90 },
+  "tolerance": { "rank": 1e-10, "cr2": 1e-10 }
+}

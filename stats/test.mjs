@@ -16,7 +16,7 @@ import { dayIndex, addDays } from './dataset.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const V = JSON.parse(fs.readFileSync(path.join(dir, 'vectors.json'), 'utf8'));
-const T = loadThresholds(dir);
+const T = validateThresholds(JSON.parse(fs.readFileSync(path.join(dir, 'reference-thresholds-v1.json'), 'utf8')));
 const TOL = T.tolerance;
 
 let passed = 0;
@@ -571,6 +571,8 @@ ck('thresholds: version 1, not validated, values from the spec', T.version === 1
   T.guardrail.gate_fail_min === 3 && T.guardrail.fail_rate_max === 0.2 && T.guardrail.fail_rate_gap === 0.1 &&
   T.guardrail.fail_min_attempts === 10 && T.guardrail.median_ratio_max === 0.5 && T.guardrail.median_min_n === 5 &&
   T.validity_days.ADOPTED === 60 && T.validity_days.EXPIRED === 90 && T.bootstrap.reps === 2000);
+ck('thresholds: default judging uses the operational configuration', JSON.stringify(judge(clone(good))) ===
+  JSON.stringify(judge(clone(good), loadThresholds(dir))));
 ck('thresholds: judge checks the thresholds it is given', (() => {
   const t = clone(T); t.risk.LOW.improve = 2;
   const u = clone(T); u.validated = true;   // 検証済みなのに回数がない
