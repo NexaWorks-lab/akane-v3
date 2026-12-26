@@ -22,8 +22,10 @@ let passed = 0;
 const failures = [];
 function ck(name, ok) { if (ok === true) { passed++; } else { failures.push(name); } }
 const errOf = (fn) => { try { fn(); return null; } catch (e) { return e.message + (e.why ? ':' + e.why : ''); } };
-const trial = (s, typeId, model, scenarioId, risk) => makeTrial({ s, typeId, type: types[typeId], modelId: model, models: sim.models,
+const trial = (s, typeId, model, scenarioId, risk, models = sim.models) => makeTrial({ s, typeId, type: types[typeId], modelId: model, models,
   scenario: sc(scenarioId), effects: sim.scenarios.effects, risk: risk || 'MID' });
+const modelFixture = (views, follows = sim.models.M0.follows) => ({ ...sim.models, M0: { views, follows } });
+const constantViews = { mu: Math.log1p(10), role_diff: {}, weekday_diff: Array(7).fill(0), sigma_day: 0, sigma: 0 };
 
 // ---------- 1. G4 の入力契約（全部の型・モデル・場面・区分で、入力不正にならない） ----------
 let contractErrors = 0;
@@ -97,18 +99,21 @@ ck('scenario 10: imbalance removes only B (applied=null), about 10% of B', (() =
   return aMiss === 0 && Math.abs(bMiss / b - 0.10) < 0.02;
 })());
 ck('scenario 5: outliers are 50x views for about 1% of posts (none in scenario 1)', (() => {
+  const models = modelFixture(constantViews);
   const share = (id) => {
     let big = 0; let n = 0;
     for (let s = 1; s <= 60; s++) {
-      const vals = trial(s, 'T1', 'M0', id).input.units.map((u) => u.value);
-      const med = vals.slice().sort((x, y) => x - y)[Math.floor(vals.length / 2)];
-      vals.forEach((x) => { n++; if (x >= 20 * med) { big++; } });
+      const vals = trial(s, 'T1', 'M0', id, 'MID', models).input.units.map((u) => u.value);
+      if (vals.some((x) => x !== 10 && x !== 500)) { return NaN; }
+      vals.forEach((x) => { n++; if (x === 500) { big++; } });
     }
     return big / n;
   };
   const s5 = share(5);
-  return Math.abs(s5 - 0.01) < 0.006 && share(1) < 0.002;
+  return Math.abs(s5 - 0.01) < 0.006 && share(1) === 0;
 })());
+ck('views: oversized exponent and outlier remain valid integer counts', [1, 5].every((id) =>
+  trial(2, 'T1', 'M1', id, 'MID', modelFixture({ ...constantViews, mu: 1000 })).input.units.every((u) => u.value === Number.MAX_SAFE_INTEGER)));
 ck('effects: scenario 2 raises B, scenario 3 lowers B (views log scale and follows persons)', (() => {
   const diff = (ty, id) => {
     let sa = 0; let na = 0; let sb = 0; let nb = 0;
@@ -134,16 +139,20 @@ ck('small scenarios: POST keeps min_units and halves the period; DAY caps min_un
     full.stress === false && full.minUnitsCapped === false;
 })());
 ck('models: M2 doubles the day spread, M3 flips and scales role differences, M1 keeps the variance', (() => {
+  const models = modelFixture(
+    { ...constantViews, mu: 5.7, role_diff: { R2: -0.1, R3: 0.1, P: -0.3 }, sigma_day: 0.3, sigma: 0.8 },
+    { lambda: 2, weekday_diff: Array(7).fill(0), sigma_day: 2.1, noise_sd: 2.1 }
+  );
   const sdDay = (m) => {
     const vals = [];
-    for (let s = 1; s <= 300; s++) { const u = trial(s, 'T4', m, 1).input.units; vals.push(u[0].value); }
+    for (let s = 1; s <= 300; s++) { const u = trial(s, 'T4', m, 1, 'MID', models).input.units; vals.push(u[0].value); }
     const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
     return Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / (vals.length - 1));
   };
   const roleGap = (m) => {
     let r2 = 0; let r3 = 0; let n = 0;
     for (let s = 1; s <= 150; s++) {
-      trial(s, 'T1', m, 1).input.units.forEach((u) => { if (u.role === 'R2') { r2 += Math.log1p(u.value); n++; } if (u.role === 'R3') { r3 += Math.log1p(u.value); } });
+      trial(s, 'T1', m, 1, 'MID', models).input.units.forEach((u) => { if (u.role === 'R2') { r2 += Math.log1p(u.value); n++; } if (u.role === 'R3') { r3 += Math.log1p(u.value); } });
     }
     return (r3 - r2) / n;
   };
@@ -252,8 +261,9 @@ ck('criteria: power uses the Wilson lower bound, false adoption the upper bound'
 const args = (o) => Object.assign({ stage: 'TUNE', attempt: null, scale: 1, types: Object.keys(types), models: ['M0'], sim }, o);
 const real = JSON.parse(JSON.stringify(sim)); real.models.params_source = 'VER2_AGGREGATE';
 real.models.params_meta = { source: 'ver.2 投稿履歴・アカウント推移', period_from: '2026-09-01', period_to: '2026-12-15', method: 'moments', model_version: '1', aggregated_on: '2026-12-21' };
-ck('run args: placeholder parameters only allow CHECK', errOf(() => validateRunArgs(args({}))) === 'G5_PARAMS_PLACEHOLDER' &&
-  validateRunArgs(args({ stage: 'CHECK', models: MODELS.slice() })) === true);
+const placeholder = { ...sim, models: { ...sim.models, params_source: 'PLACEHOLDER', params_meta: null } };
+ck('run args: placeholder parameters only allow CHECK', errOf(() => validateRunArgs(args({ sim: placeholder }))) === 'G5_PARAMS_PLACEHOLDER' &&
+  validateRunArgs(args({ sim: placeholder, stage: 'CHECK', models: MODELS.slice() })) === true);
 ck('run args: tuning uses M0 only; final must be full (all models / types / scale 1) and attempt 1..3', [
   [{ sim: real, models: ['M0', 'M1'] }, 'G5_TUNE_USES_M0_ONLY'],
   [{ sim: real, stage: 'FINAL', attempt: 1, models: ['M0'] }, 'G5_FINAL_MUST_BE_FULL'],
@@ -387,11 +397,28 @@ ck('run: FINAL outside Actions is refused before any work', (() => {
   const r = spawnSync(process.execPath, [new URL('./run.mjs', import.meta.url).pathname, '--stage', 'FINAL', '--attempt', '1'], { encoding: 'utf8', env: { PATH: process.env.PATH } });
   return r.status !== 0 && /G5_FINAL_NOT_IN_ACTIONS/.test(r.stderr + r.stdout);
 })());
+ck('run: the TUNE CLI selects only M0 when no model list is passed', (() => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g5-tune-'));
+  const out = path.join(dir, 'tune.json');
+  try {
+    const r = spawnSync(process.execPath, [new URL('./run.mjs', import.meta.url).pathname, '--stage', 'TUNE', '--scale', '0.0001', '--types', 'T4', '--out', out], {
+      encoding: 'utf8', env: { PATH: process.env.PATH }
+    });
+    if (sim.models.params_source === 'PLACEHOLDER') {
+      return r.status !== 0 && r.stdout.includes('G5_PARAMS_PLACEHOLDER') && !fs.existsSync(out);
+    }
+    if (r.status !== 0) { return false; }
+    const result = JSON.parse(fs.readFileSync(out, 'utf8'));
+    return result.kind === 'G5_TUNE' && Object.keys(result.cells.T4).join() === 'M0' && result.seed_range.join() === '1,1';
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+})());
 ck('history: the committed records folder exists and is readable', Array.isArray(readRecords(path.join(path.dirname(new URL(import.meta.url).pathname), 'records'))));
 
 ck('record: hashes of thresholds / models / scenarios / types, settings and seed range are recorded', /^[0-9a-f]{64}$/.test(rec.hashes.thresholds) &&
-  rec.hashes.models === sha(sim.models) && rec.hashes.scenarios === sha(sim.scenarios) && rec.settings.params_source === 'PLACEHOLDER' &&
-  rec.settings.thresholds_version === 1 && rec.kind === 'G5_CHECK' && Array.isArray(rec.seed_range) &&
+  rec.hashes.models === sha(sim.models) && rec.hashes.scenarios === sha(sim.scenarios) && rec.settings.params_source === sim.models.params_source &&
+  rec.settings.thresholds_version === T.version && rec.kind === 'G5_CHECK' && rec.seed_range.join() === '1,5' &&
   rec.settings.sim_bootstrap_reps === SIM_BOOTSTRAP_REPS && SIM_BOOTSTRAP_REPS === 100 && rec.d2_mid === null && 'params_meta' in rec.settings);
 ck('record: a record file is never overwritten', (() => {
   const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'g5-')), 'r.json');
