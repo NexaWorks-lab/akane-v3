@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "attempt": 3,
+  "run_id": "51972228065",
+  "final_commit": "b04c421d4716aadd75abbb7afabc9ff215c27b74",
+  "record": "final-3-20261226T162534718Z.json",
+  "record_hash": "652e770ef6a89a472dcac99c8d64452145b055c59625d793fc599a200cd96746",
+  "hashes": {
+    "thresholds": "b8ab760defc081f7e4103700f8d3b4bc147376c71178bfd10dd9d40c27fe7325",
+    "models": "e354d10fa3c153ddbe694ef82bddce952fba83dcfd965a2b286ba7823d4c0d94",
+    "scenarios": "f7433b6deb7a4c2b0678c02af5e0019f95fece72f678e904b395fbd7ede5caf5",
+    "types": "5e309d847de8cc5a0cbe914fe02fd212fd2f7c562400b8460800ccb600be694f"
+  },
+  "operational_thresholds_hash": "ff29359b1a643200fcb8f7dfc752102b8bf170f77e9d2e878c66165af8493494",
+  "d2_mid": {
+    "T1": "PASS",
+    "T2": "FAIL",
+    "T3": "PASS",
+    "T4": "PASS"
+  },
+  "history": [
+    {
+      "file": "final-1-20261226T151033198Z.json",
+      "attempt": 1,
+      "run_id": "51963567040",
+      "record_hash": "7ba39445526a7ca6cb9e2b25aff8a9a6a047484e3319fc434a1352d0c7b7073d",
+      "d2_mid": {
+        "T1": "FAIL",
+        "T2": "FAIL",
+        "T3": "FAIL",
+        "T4": "PASS"
+      }
+    },
+    {
+      "file": "final-2-20261226T155553142Z.json",
+      "attempt": 2,
+      "run_id": "51967325833",
+      "record_hash": "350d1ed32656c01c8cd2c2d1d44bb0a58ff8267dfcd6dafe1cf4ba2e76dfe5d5",
+      "d2_mid": {
+        "T1": "PASS",
+        "T2": "FAIL",
+        "T3": "PASS",
+        "T4": "PASS"
+      }
+    },
+    {
+      "file": "final-3-20261226T162534718Z.json",
+      "attempt": 3,
+      "run_id": "51972228065",
+      "record_hash": "652e770ef6a89a472dcac99c8d64452145b055c59625d793fc599a200cd96746",
+      "d2_mid": {
+        "T1": "PASS",
+        "T2": "FAIL",
+        "T3": "PASS",
+        "T4": "PASS"
+      }
+    }
+  ],
+  "types": {
+    "T1": {
+      "unit": "POST",
+      "metric": "VIEWS",
+      "roles": [
+        "R1",
+        "R2",
+        "R3"
+      ],
+      "posts_per_day": 3,
+      "period_days": 672,
+      "min_units": 655,
+      "margin": 0.2,
+      "risks": [
+        "LOW",
+        "MID",
+        "HIGH"
+      ]
+    },
+    "T3": {
+      "unit": "DAY",
+      "metric": "VIEWS",
+      "roles": [
+        "R1",
+        "R2",
+        "R3"
+      ],
+      "posts_per_day": 3,
+      "period_days": 1344,
+      "min_units": 436,
+      "margin": 0.2,
+      "risks": [
+        "LOW",
+        "MID",
+        "HIGH"
+      ]
+    },
+    "T4": {
+      "unit": "DAY",
+      "metric": "FOLLOWS",
+      "roles": [],
+      "posts_per_day": 0,
+      "period_days": 56,
+      "min_units": 18,
+      "margin": 2,
+      "risks": [
+        "LOW",
+        "MID",
+        "HIGH"
+      ]
+    }
+  }
+}
