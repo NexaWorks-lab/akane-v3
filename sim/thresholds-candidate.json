@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "validated": false,
+  "validation_attempt": null,
+  "note": "実績ベースの G5 調整で、効果ゼロの誤採用を抑えるため改善確率の閾値を引き上げた候補。最終検証と適用範囲の確定までは未検証。",
+  "risk": {
+    "LOW": {
+      "improve": 0.97,
+      "big_worse": 0.1
+    },
+    "MID": {
+      "improve": 0.975,
+      "big_worse": 0.05
+    },
+    "HIGH": {
+      "improve": 0.98,
+      "big_worse": 0.02
+    }
+  },
+  "reject_p_worse": 0.9,
+  "interim_reject_p_worse": 0.9,
+  "missing_rate_max": 0.2,
+  "guardrail": {
+    "gate_fail_min": 3,
+    "fail_rate_max": 0.2,
+    "fail_rate_gap": 0.1,
+    "fail_min_attempts": 10,
+    "median_ratio_max": 0.5,
+    "median_min_n": 5
+  },
+  "validity_days": {
+    "ADOPTED": 60,
+    "EXPIRED": 90
+  },
+  "bootstrap": {
+    "reps": 2000,
+    "min_valid_ratio": 0.9
+  },
+  "tolerance": {
+    "rank": 1e-10,
+    "cr2": 1e-10
+  }
+}

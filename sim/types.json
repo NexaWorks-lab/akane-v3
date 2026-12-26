@@ -1,10 +1,52 @@
 {
-  "version": 1,
-  "note": "評価する実験の型（G5 設計案 v0.3 の 4章）。min_units・period_days は調整用の初期値（調整で決め、最終検証の前に固定する）。",
+  "version": 2,
+  "note": "実績ベースの M0 調整で選んだ、最終検証用の候補。型・リスク区分・設定の組は、D2 で合格してから運用に使う。",
   "types": {
-    "T1": { "unit": "POST", "metric": "VIEWS", "roles": ["R1", "R2", "R3"], "posts_per_day": 3, "period_days": 28, "min_units": 30, "margin": 0.20 },
-    "T2": { "unit": "POST", "metric": "VIEWS", "roles": ["P"], "posts_per_day": 1, "period_days": 28, "min_units": 10, "margin": 0.20 },
-    "T3": { "unit": "DAY", "metric": "VIEWS", "roles": ["R1", "R2", "R3"], "posts_per_day": 3, "period_days": 28, "min_units": 10, "margin": 0.20 },
-    "T4": { "unit": "DAY", "metric": "FOLLOWS", "roles": [], "posts_per_day": 0, "period_days": 28, "min_units": 10, "margin": 2 }
+    "T1": {
+      "unit": "POST",
+      "metric": "VIEWS",
+      "roles": [
+        "R1",
+        "R2",
+        "R3"
+      ],
+      "posts_per_day": 3,
+      "period_days": 504,
+      "min_units": 491,
+      "margin": 0.2
+    },
+    "T2": {
+      "unit": "POST",
+      "metric": "VIEWS",
+      "roles": [
+        "P"
+      ],
+      "posts_per_day": 1,
+      "period_days": 784,
+      "min_units": 254,
+      "margin": 0.2
+    },
+    "T3": {
+      "unit": "DAY",
+      "metric": "VIEWS",
+      "roles": [
+        "R1",
+        "R2",
+        "R3"
+      ],
+      "posts_per_day": 3,
+      "period_days": 672,
+      "min_units": 218,
+      "margin": 0.2
+    },
+    "T4": {
+      "unit": "DAY",
+      "metric": "FOLLOWS",
+      "roles": [],
+      "posts_per_day": 0,
+      "period_days": 56,
+      "min_units": 18,
+      "margin": 2
+    }
   }
 }

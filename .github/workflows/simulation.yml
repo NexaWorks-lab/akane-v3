@@ -1,7 +1,9 @@
-# G5 判定器のシミュレーション（手動実行だけ・main だけ。2026-12-20 オーナー承認。K3）
+# G5 判定器のシミュレーション（公開リポジトリの main だけ）
 #
 # - 秘密を使わない。Google にも触れない（リポジトリのファイルだけで計算する）。
 # - stage：CHECK（時間の計測・動作確認。仮の生成モデルでも動く）／TUNE（調整。M0 だけ）／FINAL（最終検証。全部の型・モデル・回数）
+# - FINAL は、同じ実行名のコミットで sim/final-request.json を main に追加・更新しても起動できる。
+#   要求に固定済みの4つの設定ハッシュを入れ、実行時の設定と照合する。
 # - 結果は Summary（型×リスク区分の合否）と、記録の JSON を成果物（artifact）として残す。
 #   最終検証の記録は、オーナーが成果物を取り出して sim/records/final-<回>-<実行時刻>.json としてコミットする
 #   （合否を問わず、INVALID_RUN も含めて追記だけ。消さない・書き換えない）。
@@ -14,9 +16,12 @@
 # - ワークフローの成功（緑）は D2 の合格を意味しない。合否は Summary の表と記録の verdict・d2_mid で見る。
 
 name: simulation
-run-name: simulation ${{ inputs.stage }} attempt ${{ inputs.attempt }}
+run-name: ${{ github.event_name == 'push' && github.event.head_commit.message || format('simulation {0} attempt {1}', inputs.stage, inputs.attempt) }}
 
 on:
+  push:
+    branches: [main]
+    paths: [sim/final-request.json]
   workflow_dispatch:
     inputs:
       stage:
@@ -51,7 +56,7 @@ concurrency:
 
 jobs:
   simulate:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && toJSON(github.event.repository.private) == 'false' && github.event.repository.visibility != 'internal'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -64,7 +69,7 @@ jobs:
         run: node stats/test.mjs && node sim/test.mjs
 
       - name: Read run history (FINAL only)
-        if: inputs.stage == 'FINAL'
+        if: github.event_name == 'push' || inputs.stage == 'FINAL'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run list --workflow simulation.yml --limit 500 --json databaseId,displayTitle,status,conclusion > "$RUNNER_TEMP/g5-runs.json"
@@ -76,8 +81,13 @@ jobs:
           ATTEMPT: ${{ inputs.attempt }}
           SCALE: ${{ inputs.scale }}
           CHANGES: ${{ inputs.changes }}
+          G5_FINAL_REQUEST_TITLE: ${{ github.event.head_commit.message }}
         run: |
           set -eu
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            node sim/run.mjs --request sim/final-request.json --out sim-record.json
+            exit
+          fi
           case "$STAGE" in
             FINAL) node sim/run.mjs --stage FINAL --attempt "$ATTEMPT" --changes "$CHANGES" --out sim-record.json ;;
             *) node sim/run.mjs --stage "$STAGE" --scale "$SCALE" --out sim-record.json ;;

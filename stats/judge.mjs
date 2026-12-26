@@ -81,7 +81,7 @@ export function posterior(est, metric, margin) {
   return finite ? out : null;
 }
 
-export function judge(input, thresholds) {
+export function judge(input, thresholds, { bootstrapInterval = true } = {}) {
   const t = thresholds === undefined ? loadThresholds() : validateThresholds(thresholds);   // 渡された基準値も確かめる
   const h = checkHeader(input);
   const e = input.experiment;
@@ -142,13 +142,15 @@ export function judge(input, thresholds) {
     const post = posterior(est, e.metric, e.margin);
     if (post) {
       stat = post;
-      const mc = medianCheck(clustersOf(input, counts), e.metric);
-      const bs = bootstrap(clustersOf(input, counts), e.metric, seedOf(e.id + ':' + input.stage + ':' + input.judged_on),
-        t.bootstrap.reps, t.bootstrap.min_valid_ratio);
+      const clusters = clustersOf(input, counts);
+      const mc = medianCheck(clusters, e.metric);
+      // シミュレーションは判定と理由だけを集計する。中央値の向きは常に計算する。
+      const bs = bootstrapInterval ? bootstrap(clusters, e.metric, seedOf(e.id + ':' + input.stage + ':' + input.judged_on),
+        t.bootstrap.reps, t.bootstrap.min_valid_ratio) : null;
       extra = {
         estimate: est.estimate, interval_95: post.interval_95, p_improve: post.p_improve, p_worse: post.p_worse,
         p_big_worse: post.p_big_worse, df: est.df, dropped_columns: est.dropped, median: mc,
-        bootstrap_95: bs.interval, bootstrap_reason: bs.reason
+        bootstrap_95: bs?.interval ?? null, bootstrap_reason: bs?.reason ?? null
       };
     }
   }
