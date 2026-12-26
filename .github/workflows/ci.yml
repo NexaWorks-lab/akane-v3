@@ -60,3 +60,6 @@ jobs:
 
       - name: G5 sim tests
         run: node sim/test.mjs
+
+      - name: G6 experiment tests
+        run: node --test experiments/test.mjs
