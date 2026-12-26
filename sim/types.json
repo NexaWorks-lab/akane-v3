@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "note": "実績ベースの M0 調整で選んだ、最終検証用の候補。型・リスク区分・設定の組は、D2 で合格してから運用に使う。",
+  "version": 3,
+  "note": "第2回の最終検証候補。第1回で中リスクの検出力が不足した閲覧3型は、期間と最低件数を増やした。",
   "types": {
     "T1": {
       "unit": "POST",
@@ -11,8 +11,8 @@
         "R3"
       ],
       "posts_per_day": 3,
-      "period_days": 504,
-      "min_units": 491,
+      "period_days": 672,
+      "min_units": 655,
       "margin": 0.2
     },
     "T2": {
@@ -22,8 +22,8 @@
         "P"
       ],
       "posts_per_day": 1,
-      "period_days": 784,
-      "min_units": 254,
+      "period_days": 1120,
+      "min_units": 364,
       "margin": 0.2
     },
     "T3": {
@@ -35,8 +35,8 @@
         "R3"
       ],
       "posts_per_day": 3,
-      "period_days": 672,
-      "min_units": 218,
+      "period_days": 1344,
+      "min_units": 436,
       "margin": 0.2
     },
     "T4": {

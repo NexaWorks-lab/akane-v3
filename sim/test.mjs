@@ -119,6 +119,11 @@ ck('scenario 5: outliers are 50x views for about 1% of posts (none in scenario 1
 })());
 ck('views: oversized exponent and outlier remain valid integer counts', [1, 5].every((id) =>
   trial(2, 'T1', 'M1', id, 'MID', modelFixture({ ...constantViews, mu: 1000 })).input.units.every((u) => u.value === Number.MAX_SAFE_INTEGER)));
+ck('models: a newly fixed role shift affects only its intended role', (() => {
+  const base = modelFixture(constantViews);
+  const models = { ...base, variants: { ...base.variants, M3: { ...base.variants.M3, role_shift: { R2: Math.log(2) } } } };
+  return trial(2, 'T1', 'M3', 1, 'MID', models).input.units.every(u => u.value === (u.role === 'R2' ? 21 : 10));
+})());
 ck('effects: scenario 2 raises B, scenario 3 lowers B (views log scale and follows persons)', (() => {
   const diff = (ty, id) => {
     let sa = 0; let na = 0; let sb = 0; let nb = 0;
