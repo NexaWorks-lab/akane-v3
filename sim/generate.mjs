@@ -12,6 +12,7 @@ import { makeRng, seedOf } from '../stats/rng.mjs';
 
 const START = '2027-01-04';   // 模擬の開始日（固定。曜日の差は開始日からの位置で与える）
 const DAY_MS = 86400000;
+const MAX_VIEWS = Number.MAX_SAFE_INTEGER;
 
 function dateOf(i) {
   const ms = Date.UTC(Number(START.slice(0, 4)), Number(START.slice(5, 7)) - 1, Number(START.slice(8, 10))) + i * DAY_MS;
@@ -115,7 +116,8 @@ export function makeTrial(opts) {
     const y = vw.mu + (vw.role_diff[role] || 0) * roleMult + vw.weekday_diff[d % 7] + dayU[d] + vw.sigma * eps() + (cond === 'B' ? effect : 0);
     let views = Math.max(0, Math.round(Math.expm1(y)));
     if (scenario.outlier > 0 && rnd.u() < scenario.outlier) { views *= 50; }
-    return views;
+    // 厚い裾で指数変換が桁あふれしても、閲覧数は表現できる整数の範囲に収める。
+    return Math.min(views, MAX_VIEWS);
   };
 
   // 欠損：割合 p で、半々に「測れなかった（value null）」と「見送り（applied null）」

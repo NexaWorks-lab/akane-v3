@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { judge, loadThresholds, validateThresholds } from '../stats/judge.mjs';
 import { makeTrial } from './generate.mjs';
-import { evaluate, MODELS, RISKS, OUTCOMES as OUTCOME_KEYS } from './criteria.mjs';
+import { evaluate, expectedReps, MODELS, RISKS, OUTCOMES as OUTCOME_KEYS } from './criteria.mjs';
 import { readRecords, checkFinalStart, checkRunHistory } from './history.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -73,7 +73,7 @@ export function runCells(opts) {
       sim.scenarios.scenarios.forEach((sc) => {
         cells[typeId][m][sc.id] = {};
         RISKS.forEach((r) => { cells[typeId][m][sc.id][r] = newCell(); });
-        const reps = Math.max(1, Math.round(sc.reps * scale));
+        const reps = expectedReps(sc, scale);
         for (let rep = 0; rep < reps; rep++) {
           const s = seedNumber(opts.stage, opts.attempt, rep);
           let trial = null;
@@ -125,6 +125,8 @@ export function sha(obj) {
 export function buildRecord(opts, run, verdict) {
   const sim = opts.sim || loadSim();
   const thresholds = loadThresholds();
+  const scale = opts.scale === undefined ? 1 : opts.scale;
+  const lastRep = Math.max(...sim.scenarios.scenarios.map((scenario) => expectedReps(scenario, scale))) - 1;
   return {
     kind: 'G5_' + opts.stage,
     attempt: opts.stage === 'FINAL' ? opts.attempt : null,
@@ -134,10 +136,8 @@ export function buildRecord(opts, run, verdict) {
     commit: process.env.GITHUB_SHA || 'local',
     run_id: process.env.GITHUB_RUN_ID || null,
     run_attempt: process.env.GITHUB_RUN_ATTEMPT || null,
-    seed_range: opts.stage === 'FINAL'
-      ? [seedNumber('FINAL', opts.attempt, 0), seedNumber('FINAL', opts.attempt, Math.max(...sim.scenarios.scenarios.map((x) => x.reps)) - 1)]
-      : [1, Math.max(...sim.scenarios.scenarios.map((x) => x.reps))],
-    scale: opts.scale === undefined ? 1 : opts.scale,
+    seed_range: [seedNumber(opts.stage, opts.attempt, 0), seedNumber(opts.stage, opts.attempt, lastRep)],
+    scale,
     hashes: { thresholds: sha(thresholds), models: sha(sim.models), scenarios: sha(sim.scenarios), types: sha(sim.types) },
     settings: { types: sim.types.types, thresholds_version: thresholds.version, risk: thresholds.risk, guardrail: thresholds.guardrail,
       missing_rate_max: thresholds.missing_rate_max, params_source: sim.models.params_source, params_meta: sim.models.params_meta || null,
@@ -193,7 +193,9 @@ async function main() {
   const scale = get('scale') === undefined ? 1 : Number(get('scale'));
   const sim = loadSim();
   const types = get('types') ? get('types').split(',') : Object.keys(sim.types.types);
-  const models = get('models') ? get('models').split(',') : MODELS.slice();
+  const selectedModels = get('models');
+  const defaultModels = stage === 'TUNE' ? ['M0'] : MODELS.slice();
+  const models = selectedModels ? selectedModels.split(',') : defaultModels;
 
   // 最終検証は Actions でだけ実行する（実行 ID で正式な記録を特定するため）。ほかの確認より先に止める。
   if (stage === 'FINAL' && (!process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT)) { throw new Error('G5_FINAL_NOT_IN_ACTIONS'); }
