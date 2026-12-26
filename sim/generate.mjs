@@ -113,7 +113,8 @@ export function makeTrial(opts) {
   }
 
   const postViews = (role, d, cond) => {
-    const y = vw.mu + (vw.role_diff[role] || 0) * roleMult + vw.weekday_diff[d % 7] + dayU[d] + vw.sigma * eps() + (cond === 'B' ? effect : 0);
+    const roleShift = v.role_shift?.[role] ?? 0;
+    const y = vw.mu + (vw.role_diff[role] || 0) * roleMult + roleShift + vw.weekday_diff[d % 7] + dayU[d] + vw.sigma * eps() + (cond === 'B' ? effect : 0);
     let views = Math.max(0, Math.round(Math.expm1(y)));
     if (scenario.outlier > 0 && rnd.u() < scenario.outlier) { views *= 50; }
     // 厚い裾で指数変換が桁あふれしても、閲覧数は表現できる整数の範囲に収める。

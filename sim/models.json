@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "params_source": "VER2_LIVE_VIA_VER3_METRICS",
   "params_meta": {
     "source": "ver.2 の稼働中に、同じ Threads アカウントを ver.3 の計測が読み取った METRIC_72H・FOLLOWERS_DAILY（JST、PROD）。",
@@ -20,7 +20,7 @@
       "daily_differences": 61
     }
   },
-  "note": "仕様 7.7.1 の ver.1 から、承認済みの ver.2 実績に変更。閲覧は計測窓 72〜96 時間の集計を使用。投稿枠をシミュレーションの役割（R1・R2・R3・P）の代理とする。M1〜M3 は調整前に固定した相対変形。",
+  "note": "仕様 7.7.1 の ver.1 から、承認済みの ver.2 実績に変更。閲覧は計測窓 72〜96 時間の集計を使用。投稿枠をシミュレーションの役割（R1・R2・R3・P）の代理とする。M1〜M3 は調整前に固定した相対変形。 第2回用の M3 は通常投稿の役割差をさらに広げる。商品投稿には第1回と同じ役割差を使う。",
   "M0": {
     "views": {
       "mu": 1.462321493,
@@ -66,7 +66,12 @@
       "sigma_day_mult": 2
     },
     "M3": {
-      "role_diff_mult": -1.5
+      "role_diff_mult": -1.5,
+      "role_shift": {
+        "R1": 0.12,
+        "R2": -0.15,
+        "R3": -0.12
+      }
     }
   }
 }
