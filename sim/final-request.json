@@ -1,10 +1,10 @@
 {
-  "attempt": 1,
-  "changes": "",
+  "attempt": 2,
+  "changes": "閲覧3型の検出力不足を受けて最長期間と最低件数を増やし、通常投稿の役割差を変えた M3 を先に固定した。",
   "hashes": {
     "thresholds": "b8ab760defc081f7e4103700f8d3b4bc147376c71178bfd10dd9d40c27fe7325",
-    "models": "e575c60439f49194e5dc009ef52487bdf7104c1d58295b10d7de88c6e8c26517",
+    "models": "ef5e084b20024d3c98d25cfd2e1ec225560135c724bc58b5e2b20167ad075631",
     "scenarios": "f7433b6deb7a4c2b0678c02af5e0019f95fece72f678e904b395fbd7ede5caf5",
-    "types": "a1da9f3434ef0040a23e51ae6e769f9fee00fcc1c40d929b58753aaa068bc75e"
+    "types": "82f370b78552d75724d52a24184c398dfc8ae53243e254db4049ca64754fdf34"
   }
 }
