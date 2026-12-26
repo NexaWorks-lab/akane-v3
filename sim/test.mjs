@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { judge, loadThresholds } from '../stats/judge.mjs';
+import { judge, judgeAllRisks, loadThresholds } from '../stats/judge.mjs';
 import { makeTrial, trialSeed } from './generate.mjs';
 import { evaluate, MODELS, RISKS, LIMITS, OUTCOMES, cellProblem, expectedReps } from './criteria.mjs';
 import { spawnSync } from 'node:child_process';
@@ -184,6 +184,17 @@ Object.keys(types).forEach((ty) => scenarios.forEach((s) => {
   }
 }));
 ck('bootstrap omitted vs 100 vs 2000: same outcome and reason codes (' + total + ' trials)', same === total && total === 1000);
+ck('shared evaluation: the three risk records match independent judge calls', Object.keys(types).every((ty) =>
+  scenarios.every((s) => {
+    const input = trial(7, ty, 'M0', s.id).input;
+    const options = { bootstrapInterval: false };
+    const grouped = judgeAllRisks(input, T100, options);
+    return RISKS.every((risk) => {
+      const separate = judge({ ...input, experiment: { ...input.experiment, risk } }, T100, options);
+      return stableJson(grouped[risk]) === stableJson(separate);
+    });
+  })
+));
 ck('sim thresholds differ from the real ones only in bootstrap.reps', (() => {
   const a = JSON.parse(JSON.stringify(T)); const b = JSON.parse(JSON.stringify(T100));
   delete a.bootstrap.reps; delete b.bootstrap.reps;
@@ -428,6 +439,21 @@ ck('run: the TUNE CLI selects only M0 when no model list is passed', (() => {
     if (r.status !== 0) { return false; }
     const result = JSON.parse(fs.readFileSync(out, 'utf8'));
     return result.kind === 'G5_TUNE' && Object.keys(result.cells.T4).join() === 'M0' && result.seed_range.join() === '1,1';
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+})());
+ck('run: CLI worker results match the sequential cells for the same inputs', (() => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g5-workers-'));
+  const out = path.join(dir, 'check.json');
+  const scale = 0.0001;
+  try {
+    const r = spawnSync(process.execPath, [new URL('./run.mjs', import.meta.url).pathname, '--stage', 'CHECK', '--scale', String(scale),
+      '--types', 'T4', '--models', 'M0,M3', '--out', out], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+    if (r.status !== 0) { return false; }
+    const result = JSON.parse(fs.readFileSync(out, 'utf8'));
+    const sequential = runCells({ stage: 'CHECK', scale, types: ['T4'], models: ['M0', 'M3'], sim });
+    return stableJson(result.cells) === stableJson(sequential.cells);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

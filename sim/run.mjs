@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { judge, loadThresholds, validateThresholds } from '../stats/judge.mjs';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+import { judgeAllRisks, loadThresholds, validateThresholds } from '../stats/judge.mjs';
 import { makeTrial } from './generate.mjs';
 import { evaluate, expectedReps, MODELS, RISKS, OUTCOMES as OUTCOME_KEYS } from './criteria.mjs';
 import { readRecords, checkFinalStart, checkRunHistory } from './history.mjs';
@@ -80,28 +81,35 @@ export function runCells(opts) {
           const s = seedNumber(opts.stage, opts.attempt, rep);
           let trial = null;
           let genError = null;
+          let results;
+          let judgmentError = null;
           try {
             trial = makeTrial({ s, typeId, type, modelId: m, models: sim.models, scenario: sc, effects: sim.scenarios.effects, risk: 'MID' });
           } catch (e) { genError = 'GENERATE:' + (e && e.message ? e.message : 'ERROR'); }
+          if (trial) {
+            try {
+              results = judgeAllRisks(trial.input, t, { bootstrapInterval: false });
+            } catch (e) {
+              judgmentError = 'JUDGE:' + (e && e.message ? e.message : 'ERROR') + (e && e.why ? ':' + e.why : '');
+            }
+          }
           RISKS.forEach((r) => {
             const c = cells[typeId][m][sc.id][r];
             c.n++;
             if (genError) { c.errors++; c.error_codes[genError] = (c.error_codes[genError] || 0) + 1; return; }
             c.stress = trial.stress;
             c.min_units_capped = trial.minUnitsCapped;
-            const input = Object.assign({}, trial.input, { experiment: Object.assign({}, trial.input.experiment, { risk: r }) });
-            try {
-              const res = judge(input, t, { bootstrapInterval: false });
-              if (res.outcome === 'CONTINUE' || OUTCOMES.indexOf(res.outcome) === -1) { throw new Error('G5_UNEXPECTED_OUTCOME'); }
-              c.outcomes[res.outcome]++;
-              if (res.outcome.indexOf('UNDECIDABLE') === 0) {
-                const key = res.outcome + ':' + res.record.reason_codes.join('+');
-                c.reasons[key] = (c.reasons[key] || 0) + 1;
-              }
-            } catch (e) {
-              const code = 'JUDGE:' + (e && e.message ? e.message : 'ERROR') + (e && e.why ? ':' + e.why : '');
+            const res = results?.[r];
+            if (!res || OUTCOMES.indexOf(res.outcome) === -1) {
+              const code = judgmentError || 'JUDGE:G5_UNEXPECTED_OUTCOME';
               c.errors++;
               c.error_codes[code] = (c.error_codes[code] || 0) + 1;
+              return;
+            }
+            c.outcomes[res.outcome]++;
+            if (res.outcome.indexOf('UNDECIDABLE') === 0) {
+              const key = res.outcome + ':' + res.record.reason_codes.join('+');
+              c.reasons[key] = (c.reasons[key] || 0) + 1;
             }
           });
         }
@@ -110,6 +118,34 @@ export function runCells(opts) {
     });
   });
   return { cells, ms: Date.now() - t0 };
+}
+
+/** 同じ標準ランナーの中でモデル単位に実行し、セルは指定された順序でまとめる。 */
+async function runModels(opts, onProgress) {
+  if (opts.models.length === 1) { return runCells({ ...opts, onProgress }); }
+  const started = Date.now();
+  const workers = opts.models.map((model) => new Worker(new URL(import.meta.url), { workerData: { ...opts, models: [model] } }));
+  let results;
+  try {
+    results = await Promise.all(workers.map((worker) => new Promise((resolve, reject) => {
+      let cells;
+      worker.on('message', (message) => {
+        if (message.progress) { onProgress(...message.progress); }
+        else { cells = message.cells; }
+      });
+      worker.once('error', reject);
+      worker.once('exit', (code) => {
+        if (code === 0 && cells) { resolve(cells); }
+        else { reject(new Error('G5_SIM_WORKER_EXIT')); }
+      });
+    })));
+  } finally {
+    await Promise.allSettled(workers.map((worker) => worker.terminate()));
+  }
+  const cells = Object.fromEntries(opts.types.map((type) => [type, Object.fromEntries(
+    opts.models.map((model, i) => [model, results[i][type][model]])
+  )]));
+  return { cells, ms: Date.now() - started };
 }
 
 /** 設定のハッシュ：キーを並べ替えた JSON の SHA-256（小数を含むので G1 の正規化 JSON は使わない） */
@@ -236,7 +272,7 @@ async function main() {
   }
 
   const opts = { stage, attempt, scale, types, models, sim, changes, history };
-  const run = runCells(Object.assign({}, opts, { onProgress: (ty, m, sc, ms) => console.log('進行：' + ty + ' ' + m + ' 場面' + sc + ' ' + Math.round(ms / 1000) + '秒') }));
+  const run = await runModels(opts, (ty, m, sc, ms) => console.log('進行：' + ty + ' ' + m + ' 場面' + sc + ' ' + Math.round(ms / 1000) + '秒'));
   const verdict = stage === 'CHECK' ? null : evaluate(run.cells, { types, models, scenarios: sim.scenarios.scenarios, scale });
   const record = buildRecord(opts, run, verdict);
   const out = get('out');
@@ -258,6 +294,9 @@ async function main() {
   }
 }
 
-if (process.argv[1] && process.argv[1].endsWith(path.join('sim', 'run.mjs'))) {
+if (!isMainThread && workerData?.stage) {
+  const result = runCells({ ...workerData, onProgress: (...progress) => parentPort.postMessage({ progress }) });
+  parentPort.postMessage({ cells: result.cells });
+} else if (process.argv[1] && process.argv[1].endsWith(path.join('sim', 'run.mjs'))) {
   main().catch((e) => { console.log('G5：失敗（' + (e && /^G5_[A-Z0-9_]+$/.test(e.message) ? e.message : 'G5_FAILED') + '）'); process.exitCode = 1; });
 }

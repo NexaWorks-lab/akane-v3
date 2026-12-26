@@ -81,7 +81,18 @@ export function posterior(est, metric, margin) {
   return finite ? out : null;
 }
 
-export function judge(input, thresholds, { bootstrapInterval = true } = {}) {
+export function judge(input, thresholds, options) {
+  const decide = prepareDecision(input, thresholds, options);
+  return decide(input.experiment.risk);
+}
+
+/** 同じデータを3区分で評価するときは、品質の確認と推定を1回だけ行う。 */
+export function judgeAllRisks(input, thresholds, options) {
+  const decide = prepareDecision(input, thresholds, options);
+  return Object.fromEntries(['LOW', 'MID', 'HIGH'].map((risk) => [risk, decide(risk)]));
+}
+
+function prepareDecision(input, thresholds, { bootstrapInterval = true } = {}) {
   const t = thresholds === undefined ? loadThresholds() : validateThresholds(thresholds);   // 渡された基準値も確かめる
   const h = checkHeader(input);
   const e = input.experiment;
@@ -128,10 +139,10 @@ export function judge(input, thresholds, { bootstrapInterval = true } = {}) {
   if (!input.quality.ok) { qcodes.push('QUALITY_FAILED'); }
   if (counts.scheduled > 0 && counts.missing / counts.scheduled > t.missing_rate_max) { qcodes.push('MISSING_RATE'); }
   if (counts.violations > 0) { qcodes.push('ASSIGNMENT_VIOLATION'); }
-  if (qcodes.length) { return finish('UNDECIDABLE_QUALITY', { reason_codes: qcodes }); }
+  if (qcodes.length) { return () => finish('UNDECIDABLE_QUALITY', { reason_codes: qcodes }); }
 
   // 2 ガードレール
-  if (gr.violated.length) { return finish('REJECTED_WORSE', { reason_codes: gr.violated.slice() }); }
+  if (gr.violated.length) { return () => finish('REJECTED_WORSE', { reason_codes: gr.violated.slice() }); }
 
   // 推定（中間・最終の共通）
   const est = estimate(input, counts, t);
@@ -159,39 +170,42 @@ export function judge(input, thresholds, { bootstrapInterval = true } = {}) {
 
   // 3 中間
   if (input.stage === 'INTERIM') {
-    if (notEstimable) { return { outcome: 'CONTINUE', record: null }; }
+    if (notEstimable) { return () => ({ outcome: 'CONTINUE', record: null }); }
     if (stat.p_worse >= t.interim_reject_p_worse) {
-      return finish('REJECTED_WORSE', Object.assign({}, extra, { reason_codes: ['STATS_P_WORSE', 'INTERIM'] }));
+      return () => finish('REJECTED_WORSE', Object.assign({}, extra, { reason_codes: ['STATS_P_WORSE', 'INTERIM'] }));
     }
-    return { outcome: 'CONTINUE', record: null };
+    return () => ({ outcome: 'CONTINUE', record: null });
   }
 
   // 4 件数
   if (counts.nA < e.min_units || counts.nB < e.min_units || (notEstimable && SAMPLE_CODES.indexOf(notEstimable) !== -1)) {
     const rc = ['SAMPLE_SIZE'];
     if (notEstimable) { rc.push('STATS_NOT_ESTIMABLE', notEstimable); }
-    return finish('UNDECIDABLE_SAMPLE', { reason_codes: rc });   // 判定不能：推定値・確率は null（件数が足りない推定は記録しない）
+    return () => finish('UNDECIDABLE_SAMPLE', { reason_codes: rc });   // 判定不能：推定値・確率は null（件数が足りない推定は記録しない）
   }
 
   // 4b 推定不能（件数以外）
   if (notEstimable) {
-    return finish('UNDECIDABLE_QUALITY', { reason_codes: ['STATS_NOT_ESTIMABLE', notEstimable] });
+    return () => finish('UNDECIDABLE_QUALITY', { reason_codes: ['STATS_NOT_ESTIMABLE', notEstimable] });
   }
 
-  // 5 採用
-  const r = t.risk[e.risk];
-  if (stat.p_improve >= r.improve && stat.p_big_worse <= r.big_worse && extra.median && extra.median.direction === '+') {
-    return finish('ADOPTED', Object.assign({}, extra, { reason_codes: ['STATS_ADOPT'] }));
-  }
+  return (risk) => {
+    // 5 採用
+    const r = t.risk[risk];
+    const clearsThresholds = stat.p_improve >= r.improve && stat.p_big_worse <= r.big_worse;
+    if (clearsThresholds && extra.median && extra.median.direction === '+') {
+      return finish('ADOPTED', Object.assign({}, extra, { reason_codes: ['STATS_ADOPT'] }));
+    }
 
-  // 6 棄却
-  if (stat.p_worse >= t.reject_p_worse) {
-    return finish('REJECTED_WORSE', Object.assign({}, extra, { reason_codes: ['STATS_P_WORSE'] }));
-  }
+    // 6 棄却
+    if (stat.p_worse >= t.reject_p_worse) {
+      return finish('REJECTED_WORSE', Object.assign({}, extra, { reason_codes: ['STATS_P_WORSE'] }));
+    }
 
-  // 7 検証期限終了
-  const why = stat.p_improve >= r.improve && stat.p_big_worse <= r.big_worse ? ['MEDIAN_DIRECTION_MISMATCH'] : ['NO_CLEAR_EFFECT'];
-  return finish('EXPIRED', Object.assign({}, extra, { reason_codes: why }));
+    // 7 検証期限終了
+    const why = clearsThresholds ? ['MEDIAN_DIRECTION_MISMATCH'] : ['NO_CLEAR_EFFECT'];
+    return finish('EXPIRED', Object.assign({}, extra, { reason_codes: why }));
+  };
 }
 
 export { fail };
