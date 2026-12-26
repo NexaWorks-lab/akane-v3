@@ -4,17 +4,21 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { judge, loadThresholds } from '../stats/judge.mjs';
+import { judge, judgeAllRisks, loadThresholds } from '../stats/judge.mjs';
 import { makeTrial, trialSeed } from './generate.mjs';
 import { evaluate, MODELS, RISKS, LIMITS, OUTCOMES, cellProblem, expectedReps } from './criteria.mjs';
 import { spawnSync } from 'node:child_process';
 import { readRecords, checkFinalStart, validateFinalRecord, checkRunHistory } from './history.mjs';
-import { loadSim, simThresholds, seedNumber, runCells, buildRecord, validateRunArgs, writeRecord, sha, stableJson, SIM_BOOTSTRAP_REPS } from './run.mjs';
+import { loadSim, simThresholds, seedNumber, runCells, buildRecord, validateRunArgs, validateFinalRequest, configurationHashes, writeRecord, sha, stableJson, SIM_BOOTSTRAP_REPS } from './run.mjs';
 
 const sim = loadSim();
 const T = loadThresholds();
 const T100 = simThresholds(T);
 const types = sim.types.types;
+// 長い実験に調整しても、統計結果を照合する試験は同じ28日分の入力で回す。
+const fixtureTypes = Object.fromEntries(Object.entries(types).map(([id, type]) => [id, {
+  ...type, period_days: 28, min_units: id === 'T1' ? 30 : 10
+}]));
 const scenarios = sim.scenarios.scenarios;
 const sc = (id) => scenarios.find((x) => x.id === id);
 
@@ -22,7 +26,7 @@ let passed = 0;
 const failures = [];
 function ck(name, ok) { if (ok === true) { passed++; } else { failures.push(name); } }
 const errOf = (fn) => { try { fn(); return null; } catch (e) { return e.message + (e.why ? ':' + e.why : ''); } };
-const trial = (s, typeId, model, scenarioId, risk, models = sim.models) => makeTrial({ s, typeId, type: types[typeId], modelId: model, models,
+const trial = (s, typeId, model, scenarioId, risk, models = sim.models) => makeTrial({ s, typeId, type: fixtureTypes[typeId], modelId: model, models,
   scenario: sc(scenarioId), effects: sim.scenarios.effects, risk: risk || 'MID' });
 const modelFixture = (views, follows = sim.models.M0.follows) => ({ ...sim.models, M0: { views, follows } });
 const constantViews = { mu: Math.log1p(10), role_diff: {}, weekday_diff: Array(7).fill(0), sigma_day: 0, sigma: 0 };
@@ -45,9 +49,10 @@ ck('contract: no INPUT_INVALID across all types / models / scenarios / risks (' 
 ck('contract: units are never removed (POST: days × posts, DAY: days); scheduled_units equals the count', Object.keys(types).every((ty) =>
   scenarios.every((s) => {
     const t = trial(3, ty, 'M0', s.id);
-    const days = s.small ? types[ty].period_days / 2 : types[ty].period_days;
-    const n = types[ty].unit === 'POST' ? days * types[ty].posts_per_day : days;
-    return t.input.units.length === n && (types[ty].unit === 'POST' ? t.input.scheduled_units === n : t.input.scheduled_units === undefined);
+    const type = fixtureTypes[ty];
+    const days = s.small ? type.period_days / 2 : type.period_days;
+    const n = type.unit === 'POST' ? days * type.posts_per_day : days;
+    return t.input.units.length === n && (type.unit === 'POST' ? t.input.scheduled_units === n : t.input.scheduled_units === undefined);
   })));
 
 ck('contract: DAY dates agree with block / weekday and every pair has one A and one B', ['T3', 'T4'].every((ty) => [1, 4, 10].every((id) => {
@@ -134,7 +139,7 @@ ck('small scenarios: POST keeps min_units and halves the period; DAY caps min_un
   const p = trial(1, 'T1', 'M0', 4);
   const d = trial(1, 'T3', 'M0', 8);
   const full = trial(1, 'T3', 'M0', 1);
-  return p.stress === true && p.minUnitsCapped === false && p.input.experiment.min_units === types.T1.min_units &&
+  return p.stress === true && p.minUnitsCapped === false && p.input.experiment.min_units === fixtureTypes.T1.min_units &&
     p.input.experiment.end_date === '2027-01-17' && d.stress === true && d.minUnitsCapped === true && d.input.experiment.min_units === 7 &&
     full.stress === false && full.minUnitsCapped === false;
 })());
@@ -172,11 +177,24 @@ Object.keys(types).forEach((ty) => scenarios.forEach((s) => {
     const t = trial(k, ty, 'M0', s.id);
     const a = judge(t.input, T100);
     const b = judge(t.input, T);
+    const brief = judge(t.input, T100, { bootstrapInterval: false });
     total++;
-    if (a.outcome === b.outcome && JSON.stringify(a.record.reason_codes) === JSON.stringify(b.record.reason_codes)) { same++; }
+    if ([a, b].every((result) => result.outcome === brief.outcome &&
+      JSON.stringify(result.record.reason_codes) === JSON.stringify(brief.record.reason_codes)) && brief.record.bootstrap_95 === null) { same++; }
   }
 }));
-ck('bootstrap reps 100 vs 2000: same outcome and reason codes (' + total + ' trials)', same === total && total === 1000);
+ck('bootstrap omitted vs 100 vs 2000: same outcome and reason codes (' + total + ' trials)', same === total && total === 1000);
+ck('shared evaluation: the three risk records match independent judge calls', Object.keys(types).every((ty) =>
+  scenarios.every((s) => {
+    const input = trial(7, ty, 'M0', s.id).input;
+    const options = { bootstrapInterval: false };
+    const grouped = judgeAllRisks(input, T100, options);
+    return RISKS.every((risk) => {
+      const separate = judge({ ...input, experiment: { ...input.experiment, risk } }, T100, options);
+      return stableJson(grouped[risk]) === stableJson(separate);
+    });
+  })
+));
 ck('sim thresholds differ from the real ones only in bootstrap.reps', (() => {
   const a = JSON.parse(JSON.stringify(T)); const b = JSON.parse(JSON.stringify(T100));
   delete a.bootstrap.reps; delete b.bootstrap.reps;
@@ -294,7 +312,8 @@ ck('run: stress flags are carried in the cells (scenarios 4 and 8 only)', Object
   small.cells.T2.M0['4'].MID.min_units_capped === false);
 const rec = buildRecord({ stage: 'CHECK', scale: 0.0005, sim }, small, null);
 ck('run: each risk is really judged with its own thresholds (LOW adopts at least as often as HIGH, and more overall)', (() => {
-  const r = runCells({ stage: 'CHECK', scale: 0.08, types: ['T1'], models: ['M0'], sim });
+  const reference = { ...sim, types: { ...sim.types, types: fixtureTypes }, thresholds: T };
+  const r = runCells({ stage: 'CHECK', scale: 0.08, types: ['T1'], models: ['M0'], sim: reference });
   const a = (risk) => [1, 2, 7, 10].reduce((x, id) => x + r.cells.T1.M0[id][risk].outcomes.ADOPTED, 0);
   return a('LOW') >= a('MID') && a('MID') >= a('HIGH') && a('LOW') > a('HIGH');
 })());
@@ -397,6 +416,16 @@ ck('run: FINAL outside Actions is refused before any work', (() => {
   const r = spawnSync(process.execPath, [new URL('./run.mjs', import.meta.url).pathname, '--stage', 'FINAL', '--attempt', '1'], { encoding: 'utf8', env: { PATH: process.env.PATH } });
   return r.status !== 0 && /G5_FINAL_NOT_IN_ACTIONS/.test(r.stderr + r.stdout);
 })());
+ck('request: FINAL commit title, attempt and four configuration hashes must agree', (() => {
+  const request = { attempt: 1, changes: '', hashes: configurationHashes(sim) };
+  const title = 'simulation FINAL attempt 1';
+  return validateFinalRequest(request, sim, title) === request &&
+    errOf(() => validateFinalRequest(request, sim, 'simulation FINAL attempt 2')) === 'G5_FINAL_REQUEST_INVALID' &&
+    errOf(() => validateFinalRequest({ ...request, attempt: 4 }, sim, 'simulation FINAL attempt 4')) === 'G5_FINAL_REQUEST_INVALID' &&
+    Object.keys(request.hashes).every((key) => errOf(() => validateFinalRequest({
+      ...request, hashes: { ...request.hashes, [key]: '0'.repeat(64) }
+    }, sim, title)) === 'G5_FINAL_REQUEST_CONFIG_CHANGED');
+})());
 ck('run: the TUNE CLI selects only M0 when no model list is passed', (() => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g5-tune-'));
   const out = path.join(dir, 'tune.json');
@@ -414,11 +443,27 @@ ck('run: the TUNE CLI selects only M0 when no model list is passed', (() => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 })());
+ck('run: CLI worker results match the sequential cells for the same inputs', (() => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g5-workers-'));
+  const out = path.join(dir, 'check.json');
+  const scale = 0.0001;
+  try {
+    const r = spawnSync(process.execPath, [new URL('./run.mjs', import.meta.url).pathname, '--stage', 'CHECK', '--scale', String(scale),
+      '--types', 'T4', '--models', 'M0,M3', '--out', out], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+    if (r.status !== 0) { return false; }
+    const result = JSON.parse(fs.readFileSync(out, 'utf8'));
+    const sequential = runCells({ stage: 'CHECK', scale, types: ['T4'], models: ['M0', 'M3'], sim });
+    return stableJson(result.cells) === stableJson(sequential.cells);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+})());
 ck('history: the committed records folder exists and is readable', Array.isArray(readRecords(path.join(path.dirname(new URL(import.meta.url).pathname), 'records'))));
 
 ck('record: hashes of thresholds / models / scenarios / types, settings and seed range are recorded', /^[0-9a-f]{64}$/.test(rec.hashes.thresholds) &&
   rec.hashes.models === sha(sim.models) && rec.hashes.scenarios === sha(sim.scenarios) && rec.settings.params_source === sim.models.params_source &&
-  rec.settings.thresholds_version === T.version && rec.kind === 'G5_CHECK' && rec.seed_range.join() === '1,5' &&
+  rec.settings.thresholds_version === sim.thresholds.version && rec.kind === 'G5_CHECK' && rec.seed_range.join() === '1,5' &&
+  rec.hashes.thresholds === sha(sim.thresholds) && rec.settings.sim_bootstrap_interval === false &&
   rec.settings.sim_bootstrap_reps === SIM_BOOTSTRAP_REPS && SIM_BOOTSTRAP_REPS === 100 && rec.d2_mid === null && 'params_meta' in rec.settings);
 ck('record: a record file is never overwritten', (() => {
   const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'g5-')), 'r.json');

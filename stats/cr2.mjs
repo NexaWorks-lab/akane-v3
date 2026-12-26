@@ -23,7 +23,12 @@ export function postDesign(rows) {
 export function estimatePost(rows, tol) {
   const nA = rows.filter((r) => r.applied === 'A').length;
   const nB = rows.filter((r) => r.applied === 'B').length;
-  const days = Array.from(new Set(rows.map((r) => r.date))).sort();
+  const byDay = new Map();
+  rows.forEach((r, i) => {
+    if (!byDay.has(r.date)) { byDay.set(r.date, []); }
+    byDay.get(r.date).push(i);
+  });
+  const days = Array.from(byDay.keys()).sort();
 
   if (days.length < 2) { return { ok: false, code: 'NOT_ENOUGH_CLUSTERS' }; }
   if (nA === 0 || nB === 0) { return { ok: false, code: 'NO_CONTRAST' }; }
@@ -63,20 +68,26 @@ export function estimatePost(rows, tol) {
 
   const p = cols.length;
   const meat = Array.from({ length: p }, () => new Array(p).fill(0));
+  const adjustments = new Map();
 
   for (const d of days) {
-    const idx = [];
-    rows.forEach((r, i) => { if (r.date === d) { idx.push(i); } });
+    const idx = byDay.get(d);
     const Xg = idx.map((i) => X[i]);
     const eg = idx.map((i) => [resid[i]]);
-    const Hgg = matMul(matMul(Xg, bread), transpose(Xg));
-    const M = identity(idx.length).map((row, a) => row.map((v, b) => v - Hgg[a][b]));
-    const mev = eigSym(M).values;
+    // Xg の行は 0/1。bread はこの推定内で共通なので、同じ役割・条件の並びは同じ調整行列になる。
+    const key = idx.length <= 6 ? Xg.map((row) => row.join('')).join('|') : null;
+    let adjustment = adjustments.get(key);
+    if (!adjustment) {
+      const Xgt = transpose(Xg);
+      const Hgg = matMul(matMul(Xg, bread), Xgt);
+      const M = identity(idx.length).map((row, a) => row.map((v, b) => v - Hgg[a][b]));
+      const mev = eigSym(M).values;
+      if (!(Math.min(...mev) > tol.cr2)) { return { ok: false, code: 'CR2_ADJUST_FAILED' }; }
+      adjustment = { Xgt, Ag: invSqrtSym(M) };
+      if (key !== null && adjustments.size < 64) { adjustments.set(key, adjustment); }
+    }
 
-    if (!(Math.min(...mev) > tol.cr2)) { return { ok: false, code: 'CR2_ADJUST_FAILED' }; }
-
-    const Ag = invSqrtSym(M);
-    const u = matMul(transpose(Xg), matMul(Ag, eg));   // p×1
+    const u = matMul(adjustment.Xgt, matMul(adjustment.Ag, eg));   // p×1
     for (let a = 0; a < p; a++) { for (let b = 0; b < p; b++) { meat[a][b] += u[a][0] * u[b][0]; } }
   }
 

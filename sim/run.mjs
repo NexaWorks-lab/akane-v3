@@ -4,14 +4,15 @@
 // - 種の番号 s：TUNE は 1〜100,000（試行回＋1）、FINAL の k 回目は 1,000,001＋(k−1)×1,000,000＋試行回（設計 6.3）。
 // - リスク区分（低・中・高）は同じ模擬データで3回判定する（設計 5.3）。
 // - G4 の入力不正などの例外は errors に数える（生成器の不具合。1件でもあればその実行は INVALID_RUN）。
-// - シミュレーションでは thresholds の写しの bootstrap.reps を 100 にする（判定は中央値の向きだけを使い、区間は使わない。
-//   100 と 2,000 で判定が一致することは sim/test.mjs で確かめる）。
+// - シミュレーションは判定と理由だけを集計するため、参考用のブートストラップ区間は計算しない。
+//   省略しても 100 回・2,000 回のときと判定が一致することを sim/test.mjs で確かめる。
 
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { judge, loadThresholds, validateThresholds } from '../stats/judge.mjs';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+import { judgeAllRisks, loadThresholds, validateThresholds } from '../stats/judge.mjs';
 import { makeTrial } from './generate.mjs';
 import { evaluate, expectedReps, MODELS, RISKS, OUTCOMES as OUTCOME_KEYS } from './criteria.mjs';
 import { readRecords, checkFinalStart, checkRunHistory } from './history.mjs';
@@ -23,7 +24,9 @@ export const SIM_BOOTSTRAP_REPS = 100;
 export const RECORDS_DIR = path.join(dir, 'records');
 
 export function loadSim() {
-  return { models: readJson('models.json'), scenarios: readJson('scenarios.json'), types: readJson('types.json') };
+  const candidatePath = path.join(dir, 'thresholds-candidate.json');
+  const thresholds = fs.existsSync(candidatePath) ? validateThresholds(readJson('thresholds-candidate.json')) : loadThresholds();
+  return { models: readJson('models.json'), scenarios: readJson('scenarios.json'), types: readJson('types.json'), thresholds };
 }
 
 export function simThresholds(base) {
@@ -57,7 +60,7 @@ function newCell() {
  */
 export function runCells(opts) {
   const sim = opts.sim || loadSim();
-  const t = opts.thresholds || simThresholds();
+  const t = opts.thresholds || simThresholds(sim.thresholds);
   const types = opts.types || Object.keys(sim.types.types);
   const models = opts.models || MODELS.slice();
   const scale = opts.scale === undefined ? 1 : opts.scale;
@@ -78,28 +81,35 @@ export function runCells(opts) {
           const s = seedNumber(opts.stage, opts.attempt, rep);
           let trial = null;
           let genError = null;
+          let results;
+          let judgmentError = null;
           try {
             trial = makeTrial({ s, typeId, type, modelId: m, models: sim.models, scenario: sc, effects: sim.scenarios.effects, risk: 'MID' });
           } catch (e) { genError = 'GENERATE:' + (e && e.message ? e.message : 'ERROR'); }
+          if (trial) {
+            try {
+              results = judgeAllRisks(trial.input, t, { bootstrapInterval: false });
+            } catch (e) {
+              judgmentError = 'JUDGE:' + (e && e.message ? e.message : 'ERROR') + (e && e.why ? ':' + e.why : '');
+            }
+          }
           RISKS.forEach((r) => {
             const c = cells[typeId][m][sc.id][r];
             c.n++;
             if (genError) { c.errors++; c.error_codes[genError] = (c.error_codes[genError] || 0) + 1; return; }
             c.stress = trial.stress;
             c.min_units_capped = trial.minUnitsCapped;
-            const input = Object.assign({}, trial.input, { experiment: Object.assign({}, trial.input.experiment, { risk: r }) });
-            try {
-              const res = judge(input, t);
-              if (res.outcome === 'CONTINUE' || OUTCOMES.indexOf(res.outcome) === -1) { throw new Error('G5_UNEXPECTED_OUTCOME'); }
-              c.outcomes[res.outcome]++;
-              if (res.outcome.indexOf('UNDECIDABLE') === 0) {
-                const key = res.outcome + ':' + res.record.reason_codes.join('+');
-                c.reasons[key] = (c.reasons[key] || 0) + 1;
-              }
-            } catch (e) {
-              const code = 'JUDGE:' + (e && e.message ? e.message : 'ERROR') + (e && e.why ? ':' + e.why : '');
+            const res = results?.[r];
+            if (!res || OUTCOMES.indexOf(res.outcome) === -1) {
+              const code = judgmentError || 'JUDGE:G5_UNEXPECTED_OUTCOME';
               c.errors++;
               c.error_codes[code] = (c.error_codes[code] || 0) + 1;
+              return;
+            }
+            c.outcomes[res.outcome]++;
+            if (res.outcome.indexOf('UNDECIDABLE') === 0) {
+              const key = res.outcome + ':' + res.record.reason_codes.join('+');
+              c.reasons[key] = (c.reasons[key] || 0) + 1;
             }
           });
         }
@@ -108,6 +118,34 @@ export function runCells(opts) {
     });
   });
   return { cells, ms: Date.now() - t0 };
+}
+
+/** 同じ標準ランナーの中でモデル単位に実行し、セルは指定された順序でまとめる。 */
+async function runModels(opts, onProgress) {
+  if (opts.models.length === 1) { return runCells({ ...opts, onProgress }); }
+  const started = Date.now();
+  const workers = opts.models.map((model) => new Worker(new URL(import.meta.url), { workerData: { ...opts, models: [model] } }));
+  let results;
+  try {
+    results = await Promise.all(workers.map((worker) => new Promise((resolve, reject) => {
+      let cells;
+      worker.on('message', (message) => {
+        if (message.progress) { onProgress(...message.progress); }
+        else { cells = message.cells; }
+      });
+      worker.once('error', reject);
+      worker.once('exit', (code) => {
+        if (code === 0 && cells) { resolve(cells); }
+        else { reject(new Error('G5_SIM_WORKER_EXIT')); }
+      });
+    })));
+  } finally {
+    await Promise.allSettled(workers.map((worker) => worker.terminate()));
+  }
+  const cells = Object.fromEntries(opts.types.map((type) => [type, Object.fromEntries(
+    opts.models.map((model, i) => [model, results[i][type][model]])
+  )]));
+  return { cells, ms: Date.now() - started };
 }
 
 /** 設定のハッシュ：キーを並べ替えた JSON の SHA-256（小数を含むので G1 の正規化 JSON は使わない） */
@@ -121,10 +159,26 @@ export function sha(obj) {
   return crypto.createHash('sha256').update(stableJson(obj), 'utf8').digest('hex');
 }
 
+export function configurationHashes(sim) {
+  return { thresholds: sha(sim.thresholds), models: sha(sim.models), scenarios: sha(sim.scenarios), types: sha(sim.types) };
+}
+
+/** main にコミットした要求から FINAL を起動するとき、実行名と固定済みの条件を照合する。 */
+export function validateFinalRequest(request, sim, runTitle) {
+  if (!request || ![1, 2, 3].includes(request.attempt) || typeof request.changes !== 'string' ||
+      runTitle !== 'simulation FINAL attempt ' + request.attempt) {
+    throw new Error('G5_FINAL_REQUEST_INVALID');
+  }
+  if (stableJson(request.hashes) !== stableJson(configurationHashes(sim))) {
+    throw new Error('G5_FINAL_REQUEST_CONFIG_CHANGED');
+  }
+  return request;
+}
+
 /** 記録（設計 6.1）。最終検証は合否を問わず、この形で sim/records/ に追記する。 */
 export function buildRecord(opts, run, verdict) {
   const sim = opts.sim || loadSim();
-  const thresholds = loadThresholds();
+  const thresholds = sim.thresholds;
   const scale = opts.scale === undefined ? 1 : opts.scale;
   const lastRep = Math.max(...sim.scenarios.scenarios.map((scenario) => expectedReps(scenario, scale))) - 1;
   return {
@@ -138,10 +192,10 @@ export function buildRecord(opts, run, verdict) {
     run_attempt: process.env.GITHUB_RUN_ATTEMPT || null,
     seed_range: [seedNumber(opts.stage, opts.attempt, 0), seedNumber(opts.stage, opts.attempt, lastRep)],
     scale,
-    hashes: { thresholds: sha(thresholds), models: sha(sim.models), scenarios: sha(sim.scenarios), types: sha(sim.types) },
+    hashes: configurationHashes(sim),
     settings: { types: sim.types.types, thresholds_version: thresholds.version, risk: thresholds.risk, guardrail: thresholds.guardrail,
       missing_rate_max: thresholds.missing_rate_max, params_source: sim.models.params_source, params_meta: sim.models.params_meta || null,
-      sim_bootstrap_reps: SIM_BOOTSTRAP_REPS },
+      sim_bootstrap_reps: SIM_BOOTSTRAP_REPS, sim_bootstrap_interval: false },
     history: opts.history || null,
     verdict,
     d2_mid: verdict ? Object.fromEntries(Object.keys(verdict).map((t) => [t, verdict[t].MID.status])) : null,
@@ -188,18 +242,27 @@ export function writeRecord(out, record) {
 async function main() {
   const args = process.argv.slice(2);
   const get = (k) => { const i = args.indexOf('--' + k); return i === -1 ? undefined : args[i + 1]; };
-  const stage = get('stage');
-  const attempt = get('attempt') === undefined ? null : Number(get('attempt'));
-  const scale = get('scale') === undefined ? 1 : Number(get('scale'));
+  const requestPath = get('request');
+  const stage = requestPath === undefined ? get('stage') : 'FINAL';
+  // 実行 ID と正式な記録を対応づけるため、FINAL は Actions でだけ実行する。
+  if (stage === 'FINAL' && (!process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT)) { throw new Error('G5_FINAL_NOT_IN_ACTIONS'); }
   const sim = loadSim();
+  let request = null;
+  if (requestPath !== undefined) {
+    if (process.env.GITHUB_EVENT_NAME !== 'push' || process.env.GITHUB_REF !== 'refs/heads/main') { throw new Error('G5_FINAL_REQUEST_INVALID'); }
+    let raw;
+    try { raw = JSON.parse(fs.readFileSync(requestPath, 'utf8')); } catch { throw new Error('G5_FINAL_REQUEST_INVALID'); }
+    request = validateFinalRequest(raw, sim, process.env.G5_FINAL_REQUEST_TITLE);
+  }
+  const attempt = request ? request.attempt : (get('attempt') === undefined ? null : Number(get('attempt')));
+  const changes = request ? request.changes : get('changes');
+  const scale = get('scale') === undefined ? 1 : Number(get('scale'));
   const types = get('types') ? get('types').split(',') : Object.keys(sim.types.types);
   const selectedModels = get('models');
   const defaultModels = stage === 'TUNE' ? ['M0'] : MODELS.slice();
   const models = selectedModels ? selectedModels.split(',') : defaultModels;
 
-  // 最終検証は Actions でだけ実行する（実行 ID で正式な記録を特定するため）。ほかの確認より先に止める。
-  if (stage === 'FINAL' && (!process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT)) { throw new Error('G5_FINAL_NOT_IN_ACTIONS'); }
-  validateRunArgs({ stage, attempt, scale, types, models, sim, changes: get('changes') });
+  validateRunArgs({ stage, attempt, scale, types, models, sim, changes });
   let history = null;
   if (stage === 'FINAL') {
     history = checkFinalStart(readRecords(RECORDS_DIR), attempt, Object.keys(sim.types.types));   // 記録の履歴（7.7.4）
@@ -208,15 +271,15 @@ async function main() {
     checkRunHistory(runs, attempt, process.env.GITHUB_RUN_ID, process.env.GITHUB_RUN_ATTEMPT);   // 実行の履歴（未コミットの成功も止める）
   }
 
-  const opts = { stage, attempt, scale, types, models, sim, changes: get('changes'), history };
-  const run = runCells(Object.assign({}, opts, { onProgress: (ty, m, sc, ms) => console.log('進行：' + ty + ' ' + m + ' 場面' + sc + ' ' + Math.round(ms / 1000) + '秒') }));
+  const opts = { stage, attempt, scale, types, models, sim, changes, history };
+  const run = await runModels(opts, (ty, m, sc, ms) => console.log('進行：' + ty + ' ' + m + ' 場面' + sc + ' ' + Math.round(ms / 1000) + '秒'));
   const verdict = stage === 'CHECK' ? null : evaluate(run.cells, { types, models, scenarios: sim.scenarios.scenarios, scale });
   const record = buildRecord(opts, run, verdict);
   const out = get('out');
   if (out) { writeRecord(out, record); }
   const lines = ['## G5 シミュレーション（' + stage + (attempt ? ' ' + attempt + '回目' : '') + '）', '',
     '**ワークフローの成功は、D2 の合格を意味しない。合否は下の表（中リスクが D2）。**', '',
-    '所要時間：' + Math.round(run.ms / 1000) + '秒、scale=' + scale + '、bootstrap.reps=' + SIM_BOOTSTRAP_REPS, ''];
+    '所要時間：' + Math.round(run.ms / 1000) + '秒、scale=' + scale, ''];
   if (verdict) {
     lines.push('| 型 | 低 | 中 | 高 |', '|---|---|---|---|');
     Object.keys(verdict).forEach((ty) => { lines.push('| ' + ty + ' | ' + RISKS.map((r) => verdict[ty][r].status).join(' | ') + ' |'); });
@@ -231,6 +294,9 @@ async function main() {
   }
 }
 
-if (process.argv[1] && process.argv[1].endsWith(path.join('sim', 'run.mjs'))) {
+if (!isMainThread && workerData?.stage) {
+  const result = runCells({ ...workerData, onProgress: (...progress) => parentPort.postMessage({ progress }) });
+  parentPort.postMessage({ cells: result.cells });
+} else if (process.argv[1] && process.argv[1].endsWith(path.join('sim', 'run.mjs'))) {
   main().catch((e) => { console.log('G5：失敗（' + (e && /^G5_[A-Z0-9_]+$/.test(e.message) ? e.message : 'G5_FAILED') + '）'); process.exitCode = 1; });
 }
