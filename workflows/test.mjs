@@ -53,7 +53,9 @@ test('署名付き実験データの受信は、書き換え・期限切れ・�
     [transfer.sign([events[0]], at), at, 'DEV', 'EVENTS'],
     [transfer.sign([events[1], events[0]], at), at, 'DEV', 'EVENTS'],
     [transfer.sign([{ ...events[0], event_id: events[1].event_id }, events[1]], at), at, 'DEV', 'EVENTS'],
-    [transfer.sign([eventInput('DEV', 'HALT_CLEARED', 'EXP_TRANSFER-1', {}, at)], at), at, 'DEV', 'EVENTS']
+    [transfer.sign([eventInput('DEV', 'HALT_CLEARED', 'EXP_TRANSFER-1', {}, at)], at), at, 'DEV', 'EVENTS'],
+    [transfer.sign([eventInput('DEV', 'DECISION', 'EXP_TRANSFER-1', { outcome: 'ADOPTED' }, at)], at), at, 'DEV',
+      'AKANE_G8_JOURNAL_NOT_AUTHORIZED']
   ]) {
     const received = transfer.receive(input, time, env);
     assert.equal(received.code, code);
@@ -62,7 +64,12 @@ test('署名付き実験データの受信は、書き換え・期限切れ・�
   }
   rows.push(buildRow(events[0], 'DEV', at));
   assert.equal(transfer.receive(row, at).written, 1);
-  assert.equal(transfer.receive(row, at).written, 0);
+  const replay = transfer.receive(row, at);
+  assert.equal(replay.ok, true);
+  assert.equal(replay.duplicates, 2);
+  assert.equal(replay.written, 0);
+  const revised = planRegistration({ ...opts, rows: [], proposal: { ...opts.proposal, hypothesis: '別の内容' } });
+  assert.equal(transfer.receive(transfer.sign(revised.events, at), at).code, 'AKANE_G8_JOURNAL_CONFLICT');
   assert.equal(rows.length, 2);
 });
 
