@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { OUTBOX_HEADERS, outboxRow } from '../config/outbox.mjs';
 import { buildRow, HEADERS } from '../data/events.mjs';
-import { qualifiedType, loadPolicy } from '../experiments/card.mjs';
+import { hash, qualifiedType, loadPolicy } from '../experiments/card.mjs';
 import { eventInput, planRegistration } from '../experiments/journal.mjs';
 import { addDays } from '../stats/dataset.mjs';
 import { mockCycle } from './mock-dev.mjs';
@@ -33,7 +33,6 @@ test('署名付き実験データの受信は、書き換え・期限切れ・�
   const policy = loadPolicy();
   const q = qualifiedType('E1', 'MID', policy);
   const rows = [];
-  const transfer = mockExperimentTransfer(rows);
   const start = addDays(at.slice(0, 10), 1);
   const opts = { rows, policy, env: 'DEV', now: at, seed: 42,
     operation: { env: 'DEV', status: 'ACTIVE', expires_at: '2027-02-10T10:00:00+09:00', params: policy.config.baseline.params },
@@ -41,6 +40,7 @@ test('署名付き実験データの受信は、書き換え・期限切れ・�
       risk: 'MID', min_units: q.min_units, margin_bps: Math.round(q.margin * 10000), start_date: start,
       end_date: addDays(start, q.period_days - 1), change: { param: 'B_BULLET_PCT', from: 25, to: 35 },
       role_cycle: ['123', '231', '312'] } };
+  const transfer = mockExperimentTransfer(rows, { operationAt: () => opts.operation, safetyOk: true });
   const { events } = planRegistration(opts);
   const row = transfer.sign(events, at);
   const altered = row[1].replace('閲覧の違い', '閲覧の増加');
@@ -71,6 +71,49 @@ test('署名付き実験データの受信は、書き換え・期限切れ・�
   const revised = planRegistration({ ...opts, rows: [], proposal: { ...opts.proposal, hypothesis: '別の内容' } });
   assert.equal(transfer.receive(transfer.sign(revised.events, at), at).code, 'AKANE_G8_JOURNAL_CONFLICT');
   assert.equal(rows.length, 2);
+});
+
+test('GAS は受信時の運用設定・安全状態と G6 の割り当てを独立に確かめる', () => {
+  const policy = loadPolicy();
+  const q = qualifiedType('E1', 'MID', policy);
+  const start = addDays(at.slice(0, 10), 1);
+  const operation = { env: 'DEV', status: 'ACTIVE', expires_at: '2027-02-10T10:00:00+09:00',
+    params: policy.config.baseline.params };
+  const proposal = { id: 'EXP_ADMISSION', hypothesis: '閲覧を比較する', type: 'E1', unit: q.unit, metric: q.metric,
+    risk: 'MID', min_units: q.min_units, margin_bps: Math.round(q.margin * 10000), start_date: start,
+    end_date: addDays(start, q.period_days - 1), change: { param: 'B_BULLET_PCT', from: 25, to: 35 },
+    role_cycle: ['312', '231', '123'] };
+  for (const seed of [0, 1, 42, 0xffffffff]) {
+    for (const slot of ['S3', 'S4']) {
+      const current = { ...operation, params: { ...operation.params, PRODUCT_SLOT: slot } };
+      const { events } = planRegistration({ rows: [], policy, env: 'DEV', now: at, seed, operation: current, proposal });
+      const transfer = mockExperimentTransfer([], { operationAt: () => current, safetyOk: true });
+      assert.equal(transfer.receive(transfer.sign(events, at), at).written, 2);
+    }
+  }
+  const { events, registration, assignment } = planRegistration({
+    rows: [], policy, env: 'DEV', now: at, seed: 42, operation, proposal
+  });
+  const { assignment_hash: _originalHash, ...body } = assignment;
+  const pos = body.arms.search(/[AB]/);
+  const swapped = { ...body, arms: body.arms.slice(0, pos) + (body.arms[pos] === 'A' ? 'B' : 'A') + body.arms.slice(pos + 1) };
+  const rehashed = { ...swapped, assignment_hash: hash(swapped) };
+  const forged = [
+    eventInput('DEV', 'EXPERIMENT_REGISTERED', proposal.id, { ...registration, assignment_hash: rehashed.assignment_hash }, at),
+    eventInput('DEV', 'ASSIGNMENT_ISSUED', proposal.id, rehashed, at)
+  ];
+  for (const [current, safetyOk, input] of [
+    [operation, true, forged],
+    [operation, false, events],
+    [undefined, true, events],
+    [{ ...operation, expires_at: start + 'T23:59:59+09:00' }, true, events],
+    [{ ...operation, params: { ...operation.params, B_BULLET_PCT: 30 } }, true, events]
+  ]) {
+    const rows = [];
+    const transfer = mockExperimentTransfer(rows, { operationAt: () => current, safetyOk });
+    assert.equal(transfer.receive(transfer.sign(input, at), at).code, 'AKANE_G8_JOURNAL_NOT_AUTHORIZED');
+    assert.equal(rows.length, 0);
+  }
 });
 
 test('日次・週次が読み取るのは指定の2シートで、レポートは件数と固定のコードだけ', async () => {

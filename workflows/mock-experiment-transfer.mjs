@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { outboxRow, sendIdOf, validSendId } from '../config/outbox.mjs';
+import { checkOperationBody, loadConfig } from '../config/rules.mjs';
 import { jstTimestamp } from '../config/issue.mjs';
 import { buildRow, contentKey, HEADERS, rowToRecord, validTimestamp } from '../data/events.mjs';
 import { readLedger } from '../experiments/journal.mjs';
@@ -30,15 +31,19 @@ function mockAppendWith(events, deps) {
   } catch (error) { return { ok: false, code: error.message, appended: 0, duplicates: 0 }; }
 }
 
-export function mockExperimentTransfer(rows) {
+export function mockExperimentTransfer(rows, { operationAt, safetyOk } = {}) {
+  const config = loadConfig();
   const key = randomBytes(32).toString('hex');
-  const source = ['G8_ExperimentTransfer.gs', 'G8_ExperimentJournal.gs']
+  const source = ['G8_ExperimentTransfer.gs', 'G8_ExperimentJournal.gs', 'G8_ExperimentAdmission.gs',
+    '../experiments/G6_ExperimentSlot.gs']
     .map((name) => readFileSync(new URL(name, import.meta.url), 'utf8')).join('\n');
-  const receive = runInNewContext(source + '\nakane_g8AcceptExperimentRowWith_;', {
+  const { receive, canRegister } = runInNewContext(source + '\n({ receive: akane_g8AcceptExperimentRowWith_, canRegister: akane_g8CanRegisterE1_ });', {
     Utilities: { newBlob: (text) => ({ getBytes: () => Buffer.from(text, 'utf8') }) },
     akane_utilsCanonicalJson_: (value) => canonicalJson(JSON.parse(JSON.stringify(value))),
     akane_utilsSha256_: sha256Hex,
     akane_bundlesHmacHex_: hmacHex,
+    akane_bundlesCheckOperationBody_: (body, previous) =>
+      checkOperationBody(JSON.parse(JSON.stringify(body)), { ...config, previous }),
     akane_bundlesSafeEqual_: (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b)),
     akane_bundlesIsHex64_: (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value),
     akane_bundlesTimeMs_: (value) => validTimestamp(value) ? Date.parse(value) : null,
@@ -59,8 +64,14 @@ export function mockExperimentTransfer(rows) {
     receive: (row, now, env = 'DEV') => receive(row, { key, env, nowMs: Date.parse(now),
       withLock: (fn) => ({ acquired: true, value: fn() }), readEvents: () => rows.slice(),
       appendRows: (batch) => rows.push(...batch),
-      authorize: (_before, after) => {
-        try { return !readLedger(after, env, now).invalid; } catch { return false; }
+      authorize: (_before, after, inputs) => {
+        try {
+          if (inputs[0].event_type === 'EXPERIMENT_REGISTERED' &&
+              !canRegister(inputs[0].payload, inputs[1].payload, operationAt?.(now), safetyOk, now)) {
+            return false;
+          }
+          return !readLedger(after, env, now).invalid;
+        } catch { return false; }
       } })
   };
 }
