@@ -164,8 +164,8 @@ export async function mockCycle(policy = loadPolicy()) {
   const { card } = plan.registration;
   const transfer = mockExperimentTransfer(rows, { operationAt: receiver.operationAt, safetyOk: true });
   const registrationRow = transfer.sign(plan.events, firstRun);
-  const receivedRegistration = transfer.receive(registrationRow, firstRun);
-  const replayedRegistration = transfer.receive(registrationRow, firstRun);
+  const receivedRegistration = transfer.intake(registrationRow[0], [registrationRow], firstRun);
+  const replayedRegistration = transfer.intake(registrationRow[0], [registrationRow], firstRun);
   requireStep(receivedRegistration.ok && receivedRegistration.written === 2, 'REGISTRATION_TRANSFER');
   requireStep(replayedRegistration.ok && replayedRegistration.written === 0, 'REGISTRATION_TRANSFER_REPLAY');
   const duplicate = planRegistration({ rows, env, policy, now: firstRun, seed: card.seed,
@@ -196,8 +196,8 @@ export async function mockCycle(policy = loadPolicy()) {
   const final = dailyPlan({ rows, env, now: finalNow, policy, interimCheckpoint: checkpoint });
   requireStep(final.status === 'ADOPTED', 'FINAL');
   const decisionRow = transfer.sign([final.event], finalNow);
-  const receivedDecision = transfer.receive(decisionRow, finalNow);
-  const replayedDecision = transfer.receive(decisionRow, finalNow);
+  const receivedDecision = transfer.intake(decisionRow[0], [decisionRow], finalNow);
+  const replayedDecision = transfer.intake(decisionRow[0], [decisionRow], finalNow);
   requireStep(receivedDecision.ok && receivedDecision.written === 1, 'DECISION_TRANSFER');
   requireStep(replayedDecision.ok && replayedDecision.written === 0, 'DECISION_TRANSFER_REPLAY');
   requireStep(dailyPlan({ rows, env, now: finalNow, policy }).status === 'NO_EXPERIMENT', 'FINAL_REPLAY');

@@ -34,10 +34,9 @@ function mockAppendWith(events, deps) {
 export function mockExperimentTransfer(rows, { operationAt, safetyOk } = {}) {
   const config = loadConfig();
   const key = randomBytes(32).toString('hex');
-  const source = ['G8_ExperimentTransfer.gs', 'G8_ExperimentJournal.gs', 'G8_ExperimentAdmission.gs',
-    '../experiments/G6_ExperimentSlot.gs']
+  const source = ['G8_ExperimentTransfer.gs', 'G8_ExperimentJournal.gs', 'G8_ExperimentAdmission.gs', 'G8_ExperimentIntake.gs']
     .map((name) => readFileSync(new URL(name, import.meta.url), 'utf8')).join('\n');
-  const { receive, canRegister, canRecordDecision } = runInNewContext(source + '\n({ receive: akane_g8AcceptExperimentRowWith_, canRegister: akane_g8CanRegisterE1_, canRecordDecision: akane_g8CanRecordE1Decision_ });', {
+  const { receive, intake, resolveSlot } = runInNewContext(source + '\n({ receive: akane_g8AcceptExperimentRowWith_, intake: akane_g8IntakeExperimentWith_, resolveSlot: akane_g8ResolveE1ForSlot_ });', {
     Utilities: { newBlob: (text) => ({ getBytes: () => Buffer.from(text, 'utf8') }) },
     akane_utilsCanonicalJson_: (value) => canonicalJson(JSON.parse(JSON.stringify(value))),
     akane_utilsSha256_: sha256Hex,
@@ -60,22 +59,37 @@ export function mockExperimentTransfer(rows, { operationAt, safetyOk } = {}) {
     akane_eventsRecordToRow_: (record) => HEADERS.map((name) => record[name])
   });
 
-  return {
-    sign: (events, now) => outboxRow(signExperimentTransfer(events, now, key), now),
-    receive: (row, now, env = 'DEV') => receive(row, { key, env, nowMs: Date.parse(now),
+  function runtime(now, env) {
+    return {
+      key, env, nowMs: Date.parse(now), deadlineMs: Date.parse(now) + 120000, clockMs: () => Date.parse(now),
       withLock: (fn) => ({ acquired: true, value: fn() }), readEvents: () => rows.slice(),
       appendRows: (batch) => rows.push(...batch),
-      authorize: (before, after, inputs) => {
-        try {
-          if (inputs[0].event_type === 'EXPERIMENT_REGISTERED' &&
-              !canRegister(inputs[0].payload, inputs[1].payload, operationAt?.(now), safetyOk, now)) {
-            return false;
-          }
-          if (inputs[0].event_type === 'DECISION' && !canRecordDecision(before, inputs[0], env, now)) {
-            return false;
-          }
-          return !readLedger(after, env, now).invalid;
-        } catch { return false; }
-      } })
+      readActive: () => {
+        const operation = operationAt?.(now);
+        if (!operation) { return null; }
+        return { ok: true, env: operation.env, blockNewExperiments: operation.status !== 'ACTIVE',
+          operation: { status: operation.status, expiresAt: operation.expires_at, body: { params: operation.params } } };
+      },
+      checkSafety: () => safetyOk,
+      checkJournal: (_before, after) => {
+        try { return !readLedger(after, env, now).invalid; } catch { return false; }
+      }
+    };
+  }
+
+  return {
+    sign: (events, now) => outboxRow(signExperimentTransfer(events, now, key), now),
+    receive: (row, now, env = 'DEV') => {
+      const deps = runtime(now, env);
+      // 受信機自身の不正入力テストは、送信箱の行選択を経ずに実行する。
+      return receive(row, { ...deps, authorize: () => false });
+    },
+    slot: (date, now) => {
+      const deps = runtime(now, 'DEV');
+      return resolveSlot(rows, 'DEV', date, now, deps.readActive(), deps.checkSafety());
+    },
+    intake: (sendId, outboxRows, now, options = {}) => intake(sendId, {
+      ...runtime(now, options.env ?? 'DEV'), readOutbox: () => outboxRows, ...options
+    })
   };
 }
