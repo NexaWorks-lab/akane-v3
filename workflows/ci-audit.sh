@@ -12,11 +12,17 @@ printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f247
   sha256sum --check --status
 tar --no-same-owner --no-same-permissions -xzf "$g8_scan_dir/gitleaks.tar.gz" -C "$g8_scan_dir" gitleaks
 
-# G1 の公開試験用文字列から作る値だけを共通試験データのパスで除外する。
-node - > "$g8_scan_dir/gitleaks.toml" <<'JS'
-const { createHash } = require('node:crypto');
-const fixtures = ['akane-v3-g1-public-test-key-not-a-secret', 'akane-v3-g1-other-test-key'];
-const regexes = fixtures.map((name) => '^' + createHash('sha256').update(name).digest('hex') + '$');
+# G1・G3 の公開試験データから生成する固定値だけを除外する。
+node --input-type=module - > "$g8_scan_dir/gitleaks.toml" <<'JS'
+import { createHash } from 'node:crypto';
+import { rowKeyOf, sendIdOf } from './config/outbox.mjs';
+
+const fixtures = [
+  createHash('sha256').update('akane-v3-g1-public-test-key-not-a-secret').digest('hex'),
+  createHash('sha256').update('akane-v3-g1-other-test-key').digest('hex'),
+  rowKeyOf(sendIdOf('BUNDLE_V1'), 'BUNDLE_V2')
+];
+const regexes = fixtures.map((value) => '^' + value + '$');
 console.log(`[extend]
 useDefault = true
 
@@ -25,7 +31,14 @@ targetRules = ["generic-api-key"]
 description = "Known public test-vector values"
 condition = "AND"
 paths = ['^(config|security)/vectors\\.json$']
-regexes = ${JSON.stringify(regexes)}`);
+regexes = ${JSON.stringify(regexes)}
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Label used to derive a public test value"
+condition = "AND"
+paths = ['^workflows/ci-audit\\.sh$']
+regexes = ['^akane-v3-g1-other-test-key$']`);
 JS
 
 if "$g8_scan_dir/gitleaks" git --no-banner --no-color --redact=100 --log-opts='--all HEAD' \
