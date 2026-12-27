@@ -390,7 +390,7 @@ ck('workflow: prepare is read only, append has the write scope', /spreadsheets\.
 ck('workflow: inputs only via env (no expression inside run)', !/run: [^\n]*\$\{\{/.test(wf) &&
   !/run: \|\n(?:\s{10,}[^\n]*\n)*?\s{10,}[^\n]*\$\{\{/.test(wf) &&
   wf.split('\n').filter((l) => /\$\{\{ (inputs|needs)\./.test(l)).every((l) => /^\s+[A-Z_]+: \$\{\{/.test(l) || /^\s+(plan|bundle): \$\{\{/.test(l)));
-ck('workflow: actions pinned by hash, short tokens, no credential files', (wf.match(/uses: [^\n@]+@[0-9a-f]{40} /g) || []).length === 5 &&
+ck('workflow: actions pinned by hash, short tokens, no credential files', (wf.match(/uses: [^\n@]+@[0-9a-f]{40} /g) || []).length === 7 &&
   (wf.match(/access_token_lifetime: 300s/g) || []).length === 2 && (wf.match(/create_credentials_file: false/g) || []).length === 2 &&
   !/set -x|echo \$OPERATION|echo "\$OPERATION/.test(wf));
 ck('workflow: param choices equal the registry (plus NONE)', (() => {

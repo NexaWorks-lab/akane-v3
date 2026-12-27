@@ -7,6 +7,7 @@
 #      シークレットだけ。Google には触れない。
 #   3. append（environment prod）：書く直前に状態を読み直し、印が違えば書かない（AKANE_ISSUE_STATE_CHANGED）。
 #      発行から1時間を過ぎていれば書かない（AKANE_ISSUE_STALE）。送信箱_運用に1行を追記する。
+# 署名済みの全文は、同じ実行の1日保管の成果物で sign から append に渡す。
 # 公開リポジトリのため、ログと Summary には版・コードだけを出す（鍵・トークン・ID・全文は出さない）。
 # 入力は環境変数で渡す（スクリプトの文字列に埋め込まない）。外部アクションはコミットのハッシュで固定する。
 
@@ -99,8 +100,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-    outputs:
-      bundle: ${{ steps.sign.outputs.bundle }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,11 +107,20 @@ jobs:
           persist-credentials: false
 
       - name: Sign (owner approved this job)
-        id: sign
         env:
           OPERATION_SIGNING_KEY: ${{ secrets.OPERATION_SIGNING_KEY }}
           PLAN: ${{ needs.prepare.outputs.plan }}
-        run: node config/issue-run.mjs sign
+        run: |
+          umask 077
+          GITHUB_OUTPUT="$RUNNER_TEMP/akane-bundle.txt" node config/issue-run.mjs sign
+
+      - name: Pass signed bundle to append
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: signed-operation-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/akane-bundle.txt
+          if-no-files-found: error
+          retention-days: 1
 
   append:
     needs: [prepare, sign]
@@ -129,11 +137,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Get signed bundle from the same run
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: signed-operation-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/akane-operation
+
       - name: Signed bundle was passed
-        env:
-          BUNDLE: ${{ needs.sign.outputs.bundle }}
         run: |
-          if [ -z "$BUNDLE" ]; then
+          if ! test -s "$RUNNER_TEMP/akane-operation/akane-bundle.txt"; then
             echo "発行：失敗（AKANE_ISSUE_BUNDLE_MISSING）"
             exit 1
           fi
@@ -155,5 +167,9 @@ jobs:
           MAIN_SHEET_ID: ${{ secrets.MAIN_SHEET_ID }}
           LINK_SHEET_ID: ${{ secrets.LINK_SHEET_ID }}
           PLAN: ${{ needs.prepare.outputs.plan }}
-          BUNDLE: ${{ needs.sign.outputs.bundle }}
-        run: node config/issue-run.mjs append
+        run: |
+          IFS= read -r signed_bundle < "$RUNNER_TEMP/akane-operation/akane-bundle.txt"
+          case "$signed_bundle" in
+            bundle=?*) BUNDLE="${signed_bundle#bundle=}" node config/issue-run.mjs append ;;
+            *) echo '発行：失敗（AKANE_ISSUE_BUNDLE_MISSING）'; exit 1 ;;
+          esac

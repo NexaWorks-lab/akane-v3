@@ -17,13 +17,23 @@ concurrency:
 
 jobs:
   test:
+    if: toJSON(github.event.repository.private) == 'false' && github.event.repository.visibility != 'internal'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Change risk
+        env:
+          G8_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node workflows/run.mjs risk
+
+      - name: Scan Git history for secrets
+        run: bash workflows/ci-audit.sh
 
       - name: Node version
         run: node --version
@@ -66,3 +76,6 @@ jobs:
 
       - name: G7 strategy tests
         run: node --test strategy/test.mjs
+
+      - name: G8 workflow tests
+        run: node --test workflows/test.mjs

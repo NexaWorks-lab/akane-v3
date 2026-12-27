@@ -1,0 +1,49 @@
+name: daily
+
+on:
+  schedule:
+    - cron: '23 13 * * *' # 22:23 JST
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/daily.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: g8-daily
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: github.ref == 'refs/heads/main' && toJSON(github.event.repository.private) == 'false' && github.event.repository.visibility != 'internal'
+    runs-on: ubuntu-latest
+    environment: prod
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Google Cloud auth (read only)
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SA_EMAIL }}
+          token_format: access_token
+          access_token_lifetime: 300s
+          access_token_scopes: https://www.googleapis.com/auth/spreadsheets.readonly
+          create_credentials_file: false
+
+      - name: Check data and preview daily evaluation
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          MAIN_SHEET_ID: ${{ secrets.MAIN_SHEET_ID }}
+          LINK_SHEET_ID: ${{ secrets.LINK_SHEET_ID }}
+        run: node workflows/run.mjs daily
