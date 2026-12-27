@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { OUTBOX_HEADERS } from '../config/outbox.mjs';
+import { OUTBOX_HEADERS, outboxRow } from '../config/outbox.mjs';
 import { buildRow, HEADERS } from '../data/events.mjs';
-import { eventInput } from '../experiments/journal.mjs';
+import { qualifiedType, loadPolicy } from '../experiments/card.mjs';
+import { eventInput, planRegistration } from '../experiments/journal.mjs';
+import { addDays } from '../stats/dataset.mjs';
 import { mockCycle } from './mock-dev.mjs';
+import { mockExperimentTransfer } from './mock-experiment-transfer.mjs';
 import { readSnapshot, reportFor } from './readonly.mjs';
 import { changeRisk, gitRisk } from './risk.mjs';
 
@@ -24,6 +27,43 @@ test('DEVの計測から再検証・設定復元まで、副作用なしで一�
   assert.equal(result.recheck, 'RECHECK');
   assert.ok(result.rollbackVersion > result.version);
   assert.equal(globalThis.fetch.mock.callCount(), 0);
+});
+
+test('署名付き実験データの受信は、書き換え・期限切れ・環境違い・対象外の記録を止める', () => {
+  const policy = loadPolicy();
+  const q = qualifiedType('E1', 'MID', policy);
+  const rows = [];
+  const transfer = mockExperimentTransfer(rows);
+  const start = addDays(at.slice(0, 10), 1);
+  const opts = { rows, policy, env: 'DEV', now: at, seed: 42,
+    operation: { env: 'DEV', status: 'ACTIVE', expires_at: '2027-02-10T10:00:00+09:00', params: policy.config.baseline.params },
+    proposal: { id: 'EXP_TRANSFER-1', hypothesis: '閲覧の違いを比較する', type: 'E1', unit: q.unit, metric: q.metric,
+      risk: 'MID', min_units: q.min_units, margin_bps: Math.round(q.margin * 10000), start_date: start,
+      end_date: addDays(start, q.period_days - 1), change: { param: 'B_BULLET_PCT', from: 25, to: 35 },
+      role_cycle: ['123', '231', '312'] } };
+  const { events } = planRegistration(opts);
+  const row = transfer.sign(events, at);
+  const altered = row[1].replace('閲覧の違い', '閲覧の増加');
+  for (const [input, time, env, code] of [
+    [[row[0], altered, at], at, 'DEV', 'SEND_ID'],
+    [outboxRow(altered, at), at, 'DEV', 'SIGNATURE'],
+    [row, '2027-02-02T10:00:00+09:00', 'DEV', 'TIME'],
+    [row, '2027-02-01T09:54:59+09:00', 'DEV', 'TIME'],
+    [row, at, 'PROD', 'CONTEXT'],
+    [transfer.sign([events[0]], at), at, 'DEV', 'EVENTS'],
+    [transfer.sign([events[1], events[0]], at), at, 'DEV', 'EVENTS'],
+    [transfer.sign([{ ...events[0], event_id: events[1].event_id }, events[1]], at), at, 'DEV', 'EVENTS'],
+    [transfer.sign([eventInput('DEV', 'HALT_CLEARED', 'EXP_TRANSFER-1', {}, at)], at), at, 'DEV', 'EVENTS']
+  ]) {
+    const received = transfer.receive(input, time, env);
+    assert.equal(received.code, code);
+    assert.equal(received.written, 0);
+    assert.equal(rows.length, 0);
+  }
+  rows.push(buildRow(events[0], 'DEV', at));
+  assert.equal(transfer.receive(row, at).written, 1);
+  assert.equal(transfer.receive(row, at).written, 0);
+  assert.equal(rows.length, 2);
 });
 
 test('日次・週次が読み取るのは指定の2シートで、レポートは件数と固定のコードだけ', async () => {

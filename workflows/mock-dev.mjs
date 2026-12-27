@@ -14,6 +14,7 @@ import { verifyBundle } from '../security/bundle.mjs';
 import { canonicalJson } from '../security/canonical.mjs';
 import { addDays } from '../stats/dataset.mjs';
 import { adoptionPlan, dailyPlan, rollbackPlan, weeklyPlan } from './cycle.mjs';
+import { mockExperimentTransfer } from './mock-experiment-transfer.mjs';
 
 const env = 'DEV';
 const firstRun = '2027-02-01T10:00:00+09:00';
@@ -161,7 +162,12 @@ export async function mockCycle(policy = loadPolicy()) {
   requireStep(proposal.status === 'PLANNED' && proposal.origin === 'GEMINI', 'PROPOSAL');
   const { plan } = proposal;
   const { card } = plan.registration;
-  for (const event of plan.events) { rows.push(buildRow(event, env, firstRun)); }
+  const transfer = mockExperimentTransfer(rows);
+  const registrationRow = transfer.sign(plan.events, firstRun);
+  const receivedRegistration = transfer.receive(registrationRow, firstRun);
+  const replayedRegistration = transfer.receive(registrationRow, firstRun);
+  requireStep(receivedRegistration.ok && receivedRegistration.written === 2, 'REGISTRATION_TRANSFER');
+  requireStep(replayedRegistration.ok && replayedRegistration.written === 0, 'REGISTRATION_TRANSFER_REPLAY');
   const duplicate = planRegistration({ rows, env, policy, now: firstRun, seed: card.seed,
     operation: receiver.operationAt(firstRun), proposal: card });
   requireStep(duplicate.events.length === 0, 'DUPLICATE_REGISTRATION');
@@ -189,7 +195,11 @@ export async function mockCycle(policy = loadPolicy()) {
 
   const final = dailyPlan({ rows, env, now: finalNow, policy, interimCheckpoint: checkpoint });
   requireStep(final.status === 'ADOPTED', 'FINAL');
-  rows.push(buildRow(final.event, env, finalNow));
+  const decisionRow = transfer.sign([final.event], finalNow);
+  const receivedDecision = transfer.receive(decisionRow, finalNow);
+  const replayedDecision = transfer.receive(decisionRow, finalNow);
+  requireStep(receivedDecision.ok && receivedDecision.written === 1, 'DECISION_TRANSFER');
+  requireStep(replayedDecision.ok && replayedDecision.written === 0, 'DECISION_TRANSFER_REPLAY');
   requireStep(dailyPlan({ rows, env, now: finalNow, policy }).status === 'NO_EXPERIMENT', 'FINAL_REPLAY');
 
   const adoption = { rows, outboxRows, env, now: finalNow, id: card.id, policy, operation: receiver.operationAt(finalNow) };
