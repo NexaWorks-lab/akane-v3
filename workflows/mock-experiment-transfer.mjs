@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { outboxRow, sendIdOf, validSendId } from '../config/outbox.mjs';
 import { checkOperationBody, loadConfig } from '../config/rules.mjs';
 import { jstTimestamp } from '../config/issue.mjs';
-import { buildRow, contentKey, HEADERS, rowToRecord, validTimestamp } from '../data/events.mjs';
+import { buildRow, contentKey, HEADERS, reconstruct, rowToRecord, validTimestamp } from '../data/events.mjs';
 import { readLedger } from '../experiments/journal.mjs';
 import { canonicalJson } from '../security/canonical.mjs';
 import { hmacHex, sha256Hex } from '../security/bundle.mjs';
@@ -37,7 +37,7 @@ export function mockExperimentTransfer(rows, { operationAt, safetyOk } = {}) {
   const source = ['G8_ExperimentTransfer.gs', 'G8_ExperimentJournal.gs', 'G8_ExperimentAdmission.gs',
     '../experiments/G6_ExperimentSlot.gs']
     .map((name) => readFileSync(new URL(name, import.meta.url), 'utf8')).join('\n');
-  const { receive, canRegister } = runInNewContext(source + '\n({ receive: akane_g8AcceptExperimentRowWith_, canRegister: akane_g8CanRegisterE1_ });', {
+  const { receive, canRegister, canRecordDecision } = runInNewContext(source + '\n({ receive: akane_g8AcceptExperimentRowWith_, canRegister: akane_g8CanRegisterE1_, canRecordDecision: akane_g8CanRecordE1Decision_ });', {
     Utilities: { newBlob: (text) => ({ getBytes: () => Buffer.from(text, 'utf8') }) },
     akane_utilsCanonicalJson_: (value) => canonicalJson(JSON.parse(JSON.stringify(value))),
     akane_utilsSha256_: sha256Hex,
@@ -54,6 +54,7 @@ export function mockExperimentTransfer(rows, { operationAt, safetyOk } = {}) {
     akane_utilsJstTimestamp_: (date) => jstTimestamp(Number(date)),
     akane_eventsAppendWith_: mockAppendWith,
     akane_eventsContentKey_: contentKey,
+    akane_eventsReconstruct_: reconstruct,
     akane_eventsRowToRecord_: rowToRecord,
     akane_eventsBuildRecord_: (input, env, now) => rowToRecord(buildRow(JSON.parse(JSON.stringify(input)), env, now)),
     akane_eventsRecordToRow_: (record) => HEADERS.map((name) => record[name])
@@ -64,10 +65,13 @@ export function mockExperimentTransfer(rows, { operationAt, safetyOk } = {}) {
     receive: (row, now, env = 'DEV') => receive(row, { key, env, nowMs: Date.parse(now),
       withLock: (fn) => ({ acquired: true, value: fn() }), readEvents: () => rows.slice(),
       appendRows: (batch) => rows.push(...batch),
-      authorize: (_before, after, inputs) => {
+      authorize: (before, after, inputs) => {
         try {
           if (inputs[0].event_type === 'EXPERIMENT_REGISTERED' &&
               !canRegister(inputs[0].payload, inputs[1].payload, operationAt?.(now), safetyOk, now)) {
+            return false;
+          }
+          if (inputs[0].event_type === 'DECISION' && !canRecordDecision(before, inputs[0], env, now)) {
             return false;
           }
           return !readLedger(after, env, now).invalid;

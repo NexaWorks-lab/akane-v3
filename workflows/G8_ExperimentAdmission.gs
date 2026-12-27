@@ -88,3 +88,77 @@ function akane_g8E1Assignment_(card, cardHash, days) {
     arms: arms.map(function(row) { return row.join(''); }).join(''), remainders: [] };
   return Object.assign({}, body, { assignment_hash: akane_g8AdmissionHash_(body) });
 }
+
+// 判定は既存の登録と割り当てに紐づける。G4 の計算は署名する側で行う。
+function akane_g8CanRecordE1Decision_(rows, event, env, now) {
+  try {
+    if (env !== 'DEV' || event.event_type !== 'DECISION' || akane_bundlesTimeMs_(now) === null ||
+        akane_bundlesTimeMs_(event.observed_at) === null || event.observed_at > now) { return false; }
+
+    var records = [];
+    for (var i = 0; i < rows.length; i++) {
+      if (Array.isArray(rows[i]) && rows[i].every(function(cell) { return cell === ''; })) { continue; }
+      var parsed = akane_eventsRowToRecord_(rows[i]);
+      if (!parsed) { return false; }
+      if (parsed.env === env && parsed.observed_at <= now && parsed.recorded_at <= now) { records.push(parsed); }
+    }
+    var replay = akane_eventsReconstruct_(records);
+    var experimentSubject = /^(EXPERIMENT_REGISTERED|ASSIGNMENT_ISSUED|DECISION):/;
+    if (replay.quarantined.some(function(key) { return experimentSubject.test(key); }) ||
+        replay.anomalies.some(function(a) { return experimentSubject.test(a.subject_key); })) { return false; }
+
+    var d = event.payload;
+    var id = d.experiment_id;
+    if (typeof id !== 'string' || !/^EXP_[A-Za-z0-9_-]{1,60}$/.test(id) || event.subject_key !== 'DECISION:' + id ||
+        replay.subjects[event.subject_key] || d.v !== 1 ||
+        Object.keys(d).sort().join(',') !== 'card_hash,experiment_id,judged_on,outcome,recheck_on,record_json,stage,thresholds_version,v' ||
+        ['ADOPTED', 'REJECTED_WORSE', 'EXPIRED', 'UNDECIDABLE_QUALITY', 'UNDECIDABLE_SAMPLE'].indexOf(d.outcome) < 0 ||
+        d.judged_on !== event.observed_at.slice(0, 10) || typeof d.record_json !== 'string') { return false; }
+
+    var registered = replay.subjects['EXPERIMENT_REGISTERED:' + id];
+    var assigned = replay.subjects['ASSIGNMENT_ISSUED:' + id];
+    if (!registered || !assigned || registered.corrected || assigned.corrected ||
+        registered.adopted.source !== 'GAS-' + env || assigned.adopted.source !== 'GAS-' + env ||
+        registered.adopted.observed_at > assigned.adopted.observed_at ||
+        assigned.adopted.observed_at > event.observed_at) { return false; }
+
+    var registration = registered.value;
+    var card = registration.card;
+    var start = akane_g6Date_(card.start_date);
+    var end = akane_g6Date_(card.end_date);
+    var judged = akane_g6Date_(d.judged_on);
+    if (registration.v !== 1 || card.v !== 1 || card.id !== id || card.env !== env ||
+        card.type !== 'E1' || card.risk !== 'MID' || card.unit !== 'POST' || card.metric !== 'VIEWS' ||
+        card.thresholds_version !== 2 || card.thresholds_version !== d.thresholds_version ||
+        end - start + 1 !== 672 || registration.card_hash !== d.card_hash ||
+        registration.card_hash !== akane_g8AdmissionHash_(card) ||
+        !akane_g8E1RoleCycle_(card.role_cycle) || !Number.isSafeInteger(card.seed) || card.seed < 0 ||
+        card.seed > 0xffffffff || (card.product_slot !== 'S3' && card.product_slot !== 'S4') ||
+        assigned.adopted.observed_at.slice(0, 10) >= card.start_date) { return false; }
+
+    var expected = akane_g8E1Assignment_(card, d.card_hash, end - start + 1);
+    if (registration.assignment_hash !== expected.assignment_hash ||
+        akane_utilsCanonicalJson_(assigned.value) !== akane_utilsCanonicalJson_(expected)) { return false; }
+
+    if (d.stage === 'FINAL') {
+      if (judged < end + 5) { return false; }
+    } else if (d.stage !== 'INTERIM' || judged < start + Math.floor((end - start + 1) / 2) || judged >= end ||
+        event.observed_at.slice(11, 16) < '22:00' ||
+        ['UNDECIDABLE_QUALITY', 'REJECTED_WORSE'].indexOf(d.outcome) < 0) { return false; }
+
+    var record = JSON.parse(d.record_json);
+    if (!record || record.thresholds_validated !== true || record.metric !== card.metric || record.unit !== card.unit ||
+        record.effect_unit !== 'LOG1P_VIEWS_DIFF' || !record.period ||
+        record.period.start !== card.start_date || record.period.end !== card.end_date ||
+        !['experiment_id', 'stage', 'judged_on', 'outcome', 'thresholds_version', 'recheck_on'].every(function(key) {
+          return record[key] === d[key];
+        })) { return false; }
+    if (d.outcome === 'ADOPTED' || d.outcome === 'EXPIRED') {
+      var days = d.outcome === 'ADOPTED' ? 30 : 45;
+      return d.recheck_on === record.valid_until && akane_g6Date_(d.recheck_on) === judged + days;
+    }
+    return d.recheck_on === null && record.valid_until === null;
+  } catch (e) {
+    return false;
+  }
+}
