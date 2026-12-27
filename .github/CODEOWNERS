@@ -1,0 +1,9 @@
+/.github/ @NexaWorks-lab
+/security/ @NexaWorks-lab
+/config/ @NexaWorks-lab
+/data/sheets.mjs @NexaWorks-lab
+/experiments/ @NexaWorks-lab
+/strategy/ @NexaWorks-lab
+/workflows/ @NexaWorks-lab
+/stats/thresholds.json @NexaWorks-lab
+/sim/qualification.json @NexaWorks-lab
