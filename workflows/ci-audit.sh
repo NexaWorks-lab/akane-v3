@@ -12,8 +12,24 @@ printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f247
   sha256sum --check --status
 tar --no-same-owner --no-same-permissions -xzf "$g8_scan_dir/gitleaks.tar.gz" -C "$g8_scan_dir" gitleaks
 
-if ! "$g8_scan_dir/gitleaks" git --no-banner --no-color --redact=100 --log-opts='--all HEAD' . > "$g8_scan_dir/result.log" 2>&1; then
-  echo 'G8_SECRET_SCAN_FAILED'
+if "$g8_scan_dir/gitleaks" git --no-banner --no-color --redact=100 --log-opts='--all HEAD' \
+  --exit-code 23 --report-format json --report-path "$g8_scan_dir/findings.json" . > "$g8_scan_dir/result.log" 2>&1; then
+  echo 'G8_SECRET_SCAN_OK'
+else
+  g8_scan_status=$?
+  if [ "$g8_scan_status" -eq 23 ]; then
+    node - "$g8_scan_dir/findings.json" <<'JS'
+const fs = require('node:fs');
+const findings = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const rules = new Map();
+for (const finding of findings) {
+  const rule = /^[a-z0-9-]{1,64}$/.test(finding.RuleID) ? finding.RuleID : 'unknown';
+  rules.set(rule, (rules.get(rule) ?? 0) + 1);
+}
+for (const [rule, count] of rules) { console.log(`G8_SECRET_SCAN_FINDING ${rule} ${count}`); }
+JS
+  else
+    echo "G8_SECRET_SCAN_ERROR $g8_scan_status"
+  fi
   exit 1
 fi
-echo 'G8_SECRET_SCAN_OK'
