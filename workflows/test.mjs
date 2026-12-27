@@ -114,6 +114,36 @@ test('GAS は受信時の運用設定・安全状態と G6 の割り当てを独
     assert.equal(transfer.receive(transfer.sign(input, at), at).code, 'AKANE_G8_JOURNAL_NOT_AUTHORIZED');
     assert.equal(rows.length, 0);
   }
+
+  const rows = events.map((event) => buildRow(event, 'DEV', at));
+  const receiver = mockExperimentTransfer(rows);
+  const judged = addDays(proposal.end_date, 5);
+  const finalAt = judged + 'T22:30:00+09:00';
+  const recheck = addDays(judged, 30);
+  const record = { experiment_id: proposal.id, outcome: 'ADOPTED', stage: 'FINAL', judged_on: judged,
+    thresholds_version: 2, thresholds_validated: true, metric: 'VIEWS', unit: 'POST', effect_unit: 'LOG1P_VIEWS_DIFF',
+    period: { start: proposal.start_date, end: proposal.end_date }, recheck_on: recheck, valid_until: recheck };
+  const makeDecision = (r, decisionAt) => eventInput('DEV', 'DECISION', proposal.id, {
+    v: 1, card_hash: registration.card_hash, experiment_id: proposal.id, outcome: r.outcome, stage: r.stage,
+    judged_on: r.judged_on, thresholds_version: r.thresholds_version, recheck_on: r.recheck_on,
+    record_json: JSON.stringify(r)
+  }, decisionAt);
+  const tooEarly = addDays(judged, -1);
+  for (const [input, date] of [
+    [{ ...record, judged_on: tooEarly }, tooEarly + 'T22:30:00+09:00'],
+    [{ ...record, thresholds_validated: false }, finalAt],
+    [{ ...record, metric: 'FOLLOWS' }, finalAt],
+    [{ ...record, period: { start: start, end: tooEarly } }, finalAt],
+    [{ ...record, recheck_on: addDays(judged, 31), valid_until: addDays(judged, 31) }, finalAt]
+  ]) {
+    assert.equal(receiver.receive(receiver.sign([makeDecision(input, date)], date), date).code,
+      'AKANE_G8_JOURNAL_NOT_AUTHORIZED');
+    assert.equal(rows.length, 2);
+  }
+  const decision = receiver.sign([makeDecision(record, finalAt)], finalAt);
+  assert.equal(receiver.receive(decision, finalAt).written, 1);
+  assert.equal(receiver.receive(decision, finalAt).duplicates, 1);
+  assert.equal(rows.length, 3);
 });
 
 test('日次・週次が読み取るのは指定の2シートで、レポートは件数と固定のコードだけ', async () => {
