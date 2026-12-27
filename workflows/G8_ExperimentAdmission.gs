@@ -1,0 +1,90 @@
+// DEV の E1（MID）登録・割り当てを受け入れるための検証。
+// 呼び出し元は12のロック内で、現在の運用設定と安全状態を読み取って渡す。
+function akane_g8CanRegisterE1_(registration, assignment, operation, safetyOk, now) {
+  try {
+    if (safetyOk !== true || !operation || operation.env !== 'DEV' || operation.status !== 'ACTIVE' ||
+        akane_bundlesTimeMs_(operation.expires_at) === null || akane_bundlesTimeMs_(now) === null ||
+        !registration || Object.keys(registration).sort().join(',') !== 'assignment_hash,card,card_hash,v' ||
+        registration.v !== 1) { return false; }
+
+    var card = registration.card;
+    var keys = 'baseline_hash,change,end_date,env,hypothesis,id,margin_bps,metric,min_units,product_slot,qualification_hash,risk,role_cycle,seed,start_date,thresholds_version,type,unit,v,variation_hash';
+    if (!card || Object.keys(card).sort().join(',') !== keys || card.v !== 1 ||
+        card.env !== 'DEV' || card.type !== 'E1' || card.unit !== 'POST' || card.metric !== 'VIEWS' ||
+        card.risk !== 'MID' || card.thresholds_version !== 2 ||
+        card.qualification_hash !== '6f580f3750e2998b14e9dd871c5c793b374bd8d0670cd65301cc57c5b8fc9dda' ||
+        card.min_units !== 655 || card.margin_bps !== 2000 || !Number.isSafeInteger(card.seed) ||
+        card.seed < 0 || card.seed > 0xffffffff || typeof card.id !== 'string' || !/^EXP_[A-Za-z0-9_-]{1,60}$/.test(card.id) ||
+        typeof card.hypothesis !== 'string' || !card.hypothesis.trim() || card.hypothesis.length > 280 ||
+        /[\u0000-\u001f\u007f]|https?:\/\//i.test(card.hypothesis) ||
+        !akane_g8E1RoleCycle_(card.role_cycle)) { return false; }
+
+    var start = akane_g6Date_(card.start_date);
+    var end = akane_g6Date_(card.end_date);
+    var firstDayEnd = (start + 1) * 86400000 - 9 * 3600000;
+    if (end - start + 1 !== 672 || card.start_date <= now.slice(0, 10) ||
+        akane_bundlesTimeMs_(operation.expires_at) < firstDayEnd ||
+        registration.card_hash !== akane_g8AdmissionHash_(card)) { return false; }
+
+    var baseline = operation.params;
+    var change = card.change;
+    if (!change || Object.keys(change).sort().join(',') !== 'from,param,to' || change.param !== 'B_BULLET_PCT' ||
+        !Number.isSafeInteger(change.from) || !Number.isSafeInteger(change.to) || change.from === change.to ||
+        !baseline || change.from !== baseline.B_BULLET_PCT || card.product_slot !== baseline.PRODUCT_SLOT ||
+        (card.product_slot !== 'S3' && card.product_slot !== 'S4') ||
+        card.baseline_hash !== akane_g8AdmissionHash_(baseline)) { return false; }
+
+    var variation = Object.assign({}, baseline, { B_BULLET_PCT: change.to });
+    if (card.variation_hash !== akane_g8AdmissionHash_(variation) ||
+        !akane_bundlesCheckOperationBody_({ schema: 1, params: variation }, baseline, false).ok) { return false; }
+
+    var expected = akane_g8E1Assignment_(card, registration.card_hash, end - start + 1);
+    return registration.assignment_hash === expected.assignment_hash &&
+      akane_utilsCanonicalJson_(assignment) === akane_utilsCanonicalJson_(expected);
+  } catch (e) {
+    return false;
+  }
+}
+
+function akane_g8AdmissionHash_(value) {
+  return akane_utilsSha256_(akane_utilsCanonicalJson_(value));
+}
+
+function akane_g8E1RoleCycle_(cycle) {
+  return Array.isArray(cycle) && cycle.length === 3 &&
+    cycle.every(function(row) { return typeof row === 'string' && /^[123]{3}$/.test(row) && new Set(row).size === 3; }) &&
+    [0, 1, 2].every(function(i) { return new Set(cycle.map(function(row) { return row[i]; })).size === 3; });
+}
+
+// G6 の POST の割り当てを、各日1枠ずつの3役割と14日単位の E1 について再現する。
+function akane_g8E1Assignment_(card, cardHash, days) {
+  var state = card.seed >>> 0;
+  function firstIsA() {
+    state = (state + 0x6D2B79F5) >>> 0;
+    var t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    // G6 は各ペアの [A, B] を int(2) === 0 で交換する。
+    return ((t ^ (t >>> 14)) >>> 0) >= 0x80000000;
+  }
+
+  var layouts = [];
+  var arms = [];
+  for (var d = 0; d < days; d++) {
+    var layout = card.role_cycle[d % 3].split('');
+    layout.splice(Number(card.product_slot[1]) - 1, 0, 'P');
+    layouts.push(layout.join(''));
+    arms.push(['-', '-', '-', '-']);
+  }
+  for (var block = 0; block < days; block += 14) {
+    ['1', '2', '3'].forEach(function(role) {
+      for (var day = block; day < block + 14; day += 2) {
+        var a = firstIsA();
+        arms[day][layouts[day].indexOf(role)] = a ? 'A' : 'B';
+        arms[day + 1][layouts[day + 1].indexOf(role)] = a ? 'B' : 'A';
+      }
+    });
+  }
+  var body = { v: 1, experiment_id: card.id, card_hash: cardHash, seed: card.seed, roles: layouts.join(''),
+    arms: arms.map(function(row) { return row.join(''); }).join(''), remainders: [] };
+  return Object.assign({}, body, { assignment_hash: akane_g8AdmissionHash_(body) });
+}

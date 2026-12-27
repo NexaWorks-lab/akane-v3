@@ -162,7 +162,7 @@ export async function mockCycle(policy = loadPolicy()) {
   requireStep(proposal.status === 'PLANNED' && proposal.origin === 'GEMINI', 'PROPOSAL');
   const { plan } = proposal;
   const { card } = plan.registration;
-  const transfer = mockExperimentTransfer(rows);
+  const transfer = mockExperimentTransfer(rows, { operationAt: receiver.operationAt, safetyOk: true });
   const registrationRow = transfer.sign(plan.events, firstRun);
   const receivedRegistration = transfer.receive(registrationRow, firstRun);
   const replayedRegistration = transfer.receive(registrationRow, firstRun);
