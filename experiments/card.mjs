@@ -18,6 +18,7 @@ export const validId = (id) => typeof id === 'string' && /^EXP_[A-Za-z0-9_-]{1,6
 export const validEnv = (env) => env === 'PROD' || env === 'DEV';
 export const hash = (value) => sha256Hex(canonicalJson(value));
 export const validHash = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+export const validSeed = (seed) => Number.isSafeInteger(seed) && seed >= 0 && seed <= 0xffffffff;
 export const periodOf = (card) => dayIndex(card.end_date) - dayIndex(card.start_date) + 1;
 export const firstInterimOn = (card) => addDays(card.start_date, Math.floor(periodOf(card) / 2));
 export const finalReadyOn = (card) => addDays(card.end_date, 5);
@@ -41,7 +42,7 @@ function hashQualification(qualification) {
   return sha256Hex(stableJson(qualification));
 }
 
-function validRoleCycle(cycle) {
+export function validRoleCycle(cycle) {
   return Array.isArray(cycle) && cycle.length === 3 &&
     Array.from(cycle).every((row) => typeof row === 'string' && SLOT_ROLES.test(row) && new Set(row).size === 3) &&
     [0, 1, 2].every((i) => new Set(cycle.map((row) => row[i])).size === 3);
@@ -57,7 +58,7 @@ export function validateCardShape(card) {
       !Number.isSafeInteger(card.min_units) || card.min_units < 2 ||
       !validDateKey(card.start_date) || !validDateKey(card.end_date) || periodOf(card) < 1 || periodOf(card) > 4000 ||
       !validRoleCycle(card.role_cycle) || !['S3', 'S4'].includes(card.product_slot) ||
-      !Number.isSafeInteger(card.seed) || card.seed < 0 || card.seed > 0xffffffff ||
+      !validSeed(card.seed) ||
       !validHash(card.baseline_hash) || !validHash(card.qualification_hash) || !validHash(card.variation_hash) ||
       !Number.isSafeInteger(card.thresholds_version) || card.thresholds_version < 1 || !isPlainObject(card.change) ||
       Object.keys(card.change).sort().join(',') !== 'from,param,to' || typeof card.change.param !== 'string' ||
@@ -88,16 +89,23 @@ export function registeredCard(proposal, currentParams, policy, linkBodyApproved
   return { v: 1, card, card_hash: hash(card) };
 }
 
-export function checkQualification(card, policy) {
-  const { thresholds, qualification, qualificationHash } = policy;
-  const typeId = TYPE_FOR_EXPERIMENT[card.type];
+export function qualifiedType(type, risk, policy) {
+  const { thresholds, qualification } = policy;
+  const typeId = typeof type === 'string' && Object.hasOwn(TYPE_FOR_EXPERIMENT, type) ? TYPE_FOR_EXPERIMENT[type] : null;
   const qualified = qualification.types[typeId];
   const roles = typeId === 'T2' ? 'P' : 'R1,R2,R3';
-  if (thresholds.validated !== true || card.thresholds_version !== thresholds.version ||
-      card.qualification_hash !== qualificationHash || qualification.d2_mid[typeId] !== 'PASS' ||
-      !qualified || !qualified.risks.includes(card.risk) || card.metric !== qualified.metric ||
-      card.unit !== qualified.unit || qualified.roles.join(',') !== roles || qualified.posts_per_day !== qualified.roles.length ||
-      periodOf(card) !== qualified.period_days ||
+  if (thresholds.validated !== true || qualification.d2_mid[typeId] !== 'PASS' || !qualified ||
+      !qualified.risks.includes(risk) || qualified.roles.join(',') !== roles || qualified.posts_per_day !== qualified.roles.length) {
+    return null;
+  }
+  return qualified;
+}
+
+export function checkQualification(card, policy) {
+  const qualified = qualifiedType(card.type, card.risk, policy);
+  if (!qualified || card.thresholds_version !== policy.thresholds.version ||
+      card.qualification_hash !== policy.qualificationHash || card.metric !== qualified.metric ||
+      card.unit !== qualified.unit || periodOf(card) !== qualified.period_days ||
       card.min_units !== qualified.min_units || card.margin_bps !== Math.round(qualified.margin * 10000)) {
     fail('NOT_QUALIFIED');
   }
