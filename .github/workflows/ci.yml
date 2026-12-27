@@ -63,3 +63,6 @@ jobs:
 
       - name: G6 experiment tests
         run: node --test experiments/test.mjs
+
+      - name: G7 strategy tests
+        run: node --test strategy/test.mjs
