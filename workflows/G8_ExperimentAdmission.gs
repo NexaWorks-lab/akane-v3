@@ -19,8 +19,8 @@ function akane_g8CanRegisterE1_(registration, assignment, operation, safetyOk, n
         /[\u0000-\u001f\u007f]|https?:\/\//i.test(card.hypothesis) ||
         !akane_g8E1RoleCycle_(card.role_cycle)) { return false; }
 
-    var start = akane_g6Date_(card.start_date);
-    var end = akane_g6Date_(card.end_date);
+    var start = akane_g8ExperimentDay_(card.start_date);
+    var end = akane_g8ExperimentDay_(card.end_date);
     var firstDayEnd = (start + 1) * 86400000 - 9 * 3600000;
     if (end - start + 1 !== 672 || card.start_date <= now.slice(0, 10) ||
         akane_bundlesTimeMs_(operation.expires_at) < firstDayEnd ||
@@ -95,17 +95,8 @@ function akane_g8CanRecordE1Decision_(rows, event, env, now) {
     if (env !== 'DEV' || event.event_type !== 'DECISION' || akane_bundlesTimeMs_(now) === null ||
         akane_bundlesTimeMs_(event.observed_at) === null || event.observed_at > now) { return false; }
 
-    var records = [];
-    for (var i = 0; i < rows.length; i++) {
-      if (Array.isArray(rows[i]) && rows[i].every(function(cell) { return cell === ''; })) { continue; }
-      var parsed = akane_eventsRowToRecord_(rows[i]);
-      if (!parsed) { return false; }
-      if (parsed.env === env && parsed.observed_at <= now && parsed.recorded_at <= now) { records.push(parsed); }
-    }
-    var replay = akane_eventsReconstruct_(records);
-    var experimentSubject = /^(EXPERIMENT_REGISTERED|ASSIGNMENT_ISSUED|DECISION):/;
-    if (replay.quarantined.some(function(key) { return experimentSubject.test(key); }) ||
-        replay.anomalies.some(function(a) { return experimentSubject.test(a.subject_key); })) { return false; }
+    var replay = akane_g8ReplayExperiments_(rows, env, now);
+    if (!replay) { return false; }
 
     var d = event.payload;
     var id = d.experiment_id;
@@ -124,9 +115,9 @@ function akane_g8CanRecordE1Decision_(rows, event, env, now) {
 
     var registration = registered.value;
     var card = registration.card;
-    var start = akane_g6Date_(card.start_date);
-    var end = akane_g6Date_(card.end_date);
-    var judged = akane_g6Date_(d.judged_on);
+    var start = akane_g8ExperimentDay_(card.start_date);
+    var end = akane_g8ExperimentDay_(card.end_date);
+    var judged = akane_g8ExperimentDay_(d.judged_on);
     if (registration.v !== 1 || card.v !== 1 || card.id !== id || card.env !== env ||
         card.type !== 'E1' || card.risk !== 'MID' || card.unit !== 'POST' || card.metric !== 'VIEWS' ||
         card.thresholds_version !== 2 || card.thresholds_version !== d.thresholds_version ||
@@ -155,10 +146,72 @@ function akane_g8CanRecordE1Decision_(rows, event, env, now) {
         })) { return false; }
     if (d.outcome === 'ADOPTED' || d.outcome === 'EXPIRED') {
       var days = d.outcome === 'ADOPTED' ? 30 : 45;
-      return d.recheck_on === record.valid_until && akane_g6Date_(d.recheck_on) === judged + days;
+      return d.recheck_on === record.valid_until && akane_g8ExperimentDay_(d.recheck_on) === judged + days;
     }
     return d.recheck_on === null && record.valid_until === null;
   } catch (e) {
     return false;
   }
+}
+
+// 別環境と未来の記録は判定に使わない。この環境の実験の隔離・訂正は拒否する。
+function akane_g8ReplayExperiments_(rows, env, now) {
+  var records = [];
+  for (var i = 0; i < rows.length; i++) {
+    if (Array.isArray(rows[i]) && rows[i].every(function(cell) { return cell === ''; })) { continue; }
+    var parsed = akane_eventsRowToRecord_(rows[i]);
+    if (!parsed) { return null; }
+    if (parsed.env === env && parsed.observed_at <= now && parsed.recorded_at <= now) { records.push(parsed); }
+  }
+  var replay = akane_eventsReconstruct_(records);
+  var experimentSubject = /^(EXPERIMENT_REGISTERED|ASSIGNMENT_ISSUED|DECISION):/;
+  if (replay.quarantined.some(function(key) { return experimentSubject.test(key); }) ||
+      replay.anomalies.some(function(a) { return experimentSubject.test(a.subject_key); })) { return null; }
+  var keys = Object.keys(replay.subjects).filter(function(key) { return experimentSubject.test(key); });
+  if (keys.some(function(key) {
+    var e = replay.subjects[key];
+    if (e.corrected || e.adopted.source !== 'GAS-' + env) { return true; }
+    var separator = key.indexOf(':');
+    var type = key.slice(0, separator);
+    var id = key.slice(separator + 1);
+    if (!/^EXP_[A-Za-z0-9_-]{1,60}$/.test(id)) { return true; }
+    if (type === 'EXPERIMENT_REGISTERED') { return !e.value || !e.value.card || e.value.card.id !== id; }
+    var reg = replay.subjects['EXPERIMENT_REGISTERED:' + id];
+    return !reg || !e.value || e.value.experiment_id !== id || e.value.card_hash !== reg.value.card_hash ||
+      (type === 'DECISION' && !replay.subjects['ASSIGNMENT_ISSUED:' + id]);
+  })) { return null; }
+  return replay;
+}
+
+function akane_g8CanOpenE1_(before, registration, now) {
+  var replay = akane_g8ReplayExperiments_(before, 'DEV', now);
+  if (!replay) { return false; }
+
+  var card = registration.card;
+  var prefix = 'EXPERIMENT_REGISTERED:';
+  return Object.keys(replay.subjects).filter(function(key) { return key.indexOf(prefix) === 0; }).every(function(key) {
+    var prior = replay.subjects[key].value;
+    var id = key.slice(prefix.length);
+    if (id === card.id) {
+      return prior.card_hash === registration.card_hash && prior.assignment_hash === registration.assignment_hash &&
+        !replay.subjects['DECISION:' + id];
+    }
+    var decided = replay.subjects['DECISION:' + id];
+    if (!decided || !prior.card || !replay.subjects['ASSIGNMENT_ISSUED:' + id] ||
+        decided.value.card_hash !== prior.card_hash) { return false; }
+    if (decided.value.stage === 'FINAL' && card.start_date <= prior.card.end_date && prior.card.start_date <= card.end_date) {
+      return false;
+    }
+    var sameChange = card.type === prior.card.type && card.metric === prior.card.metric &&
+      akane_g8AdmissionHash_(card.change) === akane_g8AdmissionHash_(prior.card.change);
+    return !sameChange || (typeof decided.value.recheck_on === 'string' && now.slice(0, 10) >= decided.value.recheck_on);
+  });
+}
+
+function akane_g8ExperimentDay_(date) {
+  if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= '1970-01-01') {
+    var ms = Date.parse(date + 'T00:00:00Z');
+    if (Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === date) { return ms / 86400000; }
+  }
+  throw new Error('AKANE_G8_DATE_INVALID');
 }

@@ -62,14 +62,24 @@ test('署名付き実験データの受信は、書き換え・期限切れ・�
     assert.equal(received.written, 0);
     assert.equal(rows.length, 0);
   }
+  assert.equal(transfer.intake(row[0], [row], at, { env: 'PROD', readOutbox: () => assert.fail('PROD では読まない') }).code, 'CONTEXT');
+  assert.equal(transfer.intake(row[0], [], at).code, 'OUTBOX_MISSING');
+  assert.equal(transfer.intake(row[0], [row, [row[0], altered, at]], at).code, 'OUTBOX_CONFLICT');
+  assert.equal(transfer.intake(row[0], null, at).code, 'OUTBOX_UNREADABLE');
+  assert.equal(transfer.intake(row[0], [row], at, { deadlineMs: Date.parse(at) }).code, 'DEADLINE');
+  assert.equal(transfer.intake(row[0], [row], at, { checkJournal: () => false }).code, 'AKANE_G8_JOURNAL_NOT_AUTHORIZED');
+  assert.equal(rows.length, 0);
   rows.push(buildRow(events[0], 'DEV', at));
-  assert.equal(transfer.receive(row, at).written, 1);
-  const replay = transfer.receive(row, at);
+  assert.equal(transfer.intake(row[0], [row], at).written, 1);
+  const replay = transfer.intake(row[0], [row], at);
   assert.equal(replay.ok, true);
   assert.equal(replay.duplicates, 2);
   assert.equal(replay.written, 0);
+  assert.equal(transfer.slot(at.slice(0, 10), at), null);
+  assert.equal(transfer.slot(start, start + 'T07:00:00+09:00').registration.card.id, opts.proposal.id);
   const revised = planRegistration({ ...opts, rows: [], proposal: { ...opts.proposal, hypothesis: '別の内容' } });
-  assert.equal(transfer.receive(transfer.sign(revised.events, at), at).code, 'AKANE_G8_JOURNAL_CONFLICT');
+  const revisedRow = transfer.sign(revised.events, at);
+  assert.equal(transfer.intake(revisedRow[0], [revisedRow], at).code, 'AKANE_G8_JOURNAL_CONFLICT');
   assert.equal(rows.length, 2);
 });
 
@@ -88,7 +98,8 @@ test('GAS は受信時の運用設定・安全状態と G6 の割り当てを独
       const current = { ...operation, params: { ...operation.params, PRODUCT_SLOT: slot } };
       const { events } = planRegistration({ rows: [], policy, env: 'DEV', now: at, seed, operation: current, proposal });
       const transfer = mockExperimentTransfer([], { operationAt: () => current, safetyOk: true });
-      assert.equal(transfer.receive(transfer.sign(events, at), at).written, 2);
+      const packet = transfer.sign(events, at);
+      assert.equal(transfer.intake(packet[0], [packet], at).written, 2);
     }
   }
   const { events, registration, assignment } = planRegistration({
@@ -111,7 +122,8 @@ test('GAS は受信時の運用設定・安全状態と G6 の割り当てを独
   ]) {
     const rows = [];
     const transfer = mockExperimentTransfer(rows, { operationAt: () => current, safetyOk });
-    assert.equal(transfer.receive(transfer.sign(input, at), at).code, 'AKANE_G8_JOURNAL_NOT_AUTHORIZED');
+    const packet = transfer.sign(input, at);
+    assert.equal(transfer.intake(packet[0], [packet], at).code, 'AKANE_G8_JOURNAL_NOT_AUTHORIZED');
     assert.equal(rows.length, 0);
   }
 
@@ -136,13 +148,13 @@ test('GAS は受信時の運用設定・安全状態と G6 の割り当てを独
     [{ ...record, period: { start: start, end: tooEarly } }, finalAt],
     [{ ...record, recheck_on: addDays(judged, 31), valid_until: addDays(judged, 31) }, finalAt]
   ]) {
-    assert.equal(receiver.receive(receiver.sign([makeDecision(input, date)], date), date).code,
-      'AKANE_G8_JOURNAL_NOT_AUTHORIZED');
+    const packet = receiver.sign([makeDecision(input, date)], date);
+    assert.equal(receiver.intake(packet[0], [packet], date).code, 'AKANE_G8_JOURNAL_NOT_AUTHORIZED');
     assert.equal(rows.length, 2);
   }
   const decision = receiver.sign([makeDecision(record, finalAt)], finalAt);
-  assert.equal(receiver.receive(decision, finalAt).written, 1);
-  assert.equal(receiver.receive(decision, finalAt).duplicates, 1);
+  assert.equal(receiver.intake(decision[0], [decision], finalAt).written, 1);
+  assert.equal(receiver.intake(decision[0], [decision], finalAt).duplicates, 1);
   assert.equal(rows.length, 3);
 });
 
