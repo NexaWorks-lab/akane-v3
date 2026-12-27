@@ -12,8 +12,25 @@ printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f247
   sha256sum --check --status
 tar --no-same-owner --no-same-permissions -xzf "$g8_scan_dir/gitleaks.tar.gz" -C "$g8_scan_dir" gitleaks
 
+# G1 の公開試験用文字列から作る値だけを共通試験データのパスで除外する。
+node - > "$g8_scan_dir/gitleaks.toml" <<'JS'
+const { createHash } = require('node:crypto');
+const fixtures = ['akane-v3-g1-public-test-key-not-a-secret', 'akane-v3-g1-other-test-key'];
+const regexes = fixtures.map((name) => '^' + createHash('sha256').update(name).digest('hex') + '$');
+console.log(`[extend]
+useDefault = true
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Known public test-vector values"
+condition = "AND"
+paths = ['^(config|security)/vectors\\.json$']
+regexes = ${JSON.stringify(regexes)}`);
+JS
+
 if "$g8_scan_dir/gitleaks" git --no-banner --no-color --redact=100 --log-opts='--all HEAD' \
-  --exit-code 23 --report-format json --report-path "$g8_scan_dir/findings.json" . > "$g8_scan_dir/result.log" 2>&1; then
+  --config "$g8_scan_dir/gitleaks.toml" --exit-code 23 --report-format json \
+  --report-path "$g8_scan_dir/findings.json" . > "$g8_scan_dir/result.log" 2>&1; then
   echo 'G8_SECRET_SCAN_OK'
 else
   g8_scan_status=$?
